@@ -4,9 +4,12 @@
   retail-eval run --agent tool-oracle --min-accuracy 1.0   fail (exit 1) below a threshold (CI)
   retail-eval run --agent claude --limit 10         Claude through the MCP tools (costs money;
                                                      needs `ant auth login` or ANTHROPIC_API_KEY)
+  retail-eval run --agent openai --model <id> --limit 10   an OpenAI model (needs OPENAI_API_KEY;
+                                                     add --price-in/--price-out for cost)
   retail-eval report evals/runs/<file>.json          print the summary and failures again
   retail-eval judge evals/runs/<file>.json --calibrate 40   LLM-judge the open answers (+ a
-                                                     sample of rule-scored ones, to calibrate)
+                                                     sample of rule-scored ones, to calibrate);
+                                                     --provider openai --model <id> for a GPT judge
   retail-eval label evals/runs/<file>.json           label answers yourself, blind
   retail-eval kappa evals/runs/<file>.json           agreement: judge vs rules vs you
   retail-eval compare A.json B.json --out report.md  did B beat A, or is it chance?
@@ -30,12 +33,34 @@ from .compare import compare, format_comparison
 from .harness import ROOT, Result, load_questions, run_eval, save_run, summarize
 from .judge import Judge, judge_run
 from .labels import agreement, format_agreement, label_run, load_labels
+from .openai_agent import OpenAIAgent, OpenAIJudge, Pricing
+
+LLM_AGENTS = ("claude", "openai")
+AUTH_HINTS = {
+    "anthropic": "Sign in with `ant auth login`, or set ANTHROPIC_API_KEY, then retry.",
+    "openai": "Set OPENAI_API_KEY (never paste it into a chat or commit it), then retry.",
+}
 
 DEFAULT_LABELS = ROOT / "evals" / "labels" / "labels.jsonl"
 
 
 def _pct(x: float | None) -> str:
     return "n/a" if x is None else f"{x:.1%}"
+
+
+def _auth_hint(error: str, provider: str) -> str | None:
+    e = error.lower()
+    if "authentication" in e or "api_key" in e or "api key" in e:
+        return AUTH_HINTS[provider]
+    return None
+
+
+def _cost_line(u: dict, n: int) -> str:
+    if u.get("cost_unknown"):
+        return "cost (est.)     unknown: pass --price-in/--price-out (USD per million tokens)"
+    cost = u.get("cost_micro_usd", 0) / 1e6
+    return (f"cost (est.)     ${cost:.2f} total, ${cost / n:.4f} per question, "
+            f"${cost / n * 1000:.2f} per 1K questions")
 
 
 def report(run: dict, max_failures: int = 15) -> str:
@@ -57,10 +82,8 @@ def report(run: dict, max_failures: int = 15) -> str:
     u = s["usage"]
     if u.get("api_calls"):
         n = m["n_questions"] or 1
-        cost = u.get("cost_micro_usd", 0) / 1e6
         lines += [
-            (f"cost (est.)     ${cost:.2f} total, ${cost / n:.4f} per question, "
-             f"${cost / n * 1000:.2f} per 1K questions"),
+            _cost_line(u, n),
             (f"tokens          {u.get('input_tokens', 0):,} in, {u.get('output_tokens', 0):,} out, "
              f"{u.get('cache_read_input_tokens', 0):,} cache read, "
              f"{u.get('cache_creation_input_tokens', 0):,} cache write; "
@@ -76,8 +99,10 @@ def report(run: dict, max_failures: int = 15) -> str:
             lines.append(f"  {k:<22} {_pct(v['accuracy']):>7}  ({v['passed']}/{v['scored']})")
     j = run.get("judge_summary")
     if j:
-        lines.append(f"llm judge       {j['model']}: {j['open']} open + {j['calibration']} "
-                     f"calibration answers judged, ${j['cost_micro_usd'] / 1e6:.2f}")
+        cost = ("cost unknown" if j.get("cost_unknown")
+                else f"${j['cost_micro_usd'] / 1e6:.2f}")
+        lines.append(f"llm judge       {j.get('provider', 'anthropic')} {j['model']}: "
+                     f"{j['open']} open + {j['calibration']} calibration answers judged, {cost}")
     failures = [r for r in run["results"] if r["passed"] is False]
     if failures:
         lines += ["", f"failures ({len(failures)}, first {min(len(failures), max_failures)}):"]
@@ -87,12 +112,26 @@ def report(run: dict, max_failures: int = 15) -> str:
     return "\n".join(lines)
 
 
+def _openai_args(p: argparse.ArgumentParser) -> None:
+    g = p.add_argument_group("OpenAI options")
+    g.add_argument("--reasoning-effort", choices=["minimal", "low", "medium", "high"],
+                   help="only for OpenAI reasoning models; leave out for the others")
+    g.add_argument("--price-in", type=float, help="USD per million input tokens (for cost)")
+    g.add_argument("--price-out", type=float, help="USD per million output tokens (for cost)")
+    g.add_argument("--price-cached", type=float,
+                   help="USD per million cached input tokens (default: --price-in)")
+
+
+def _pricing(args: argparse.Namespace) -> Pricing:
+    return Pricing(args.price_in, args.price_out, args.price_cached)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="retail-eval")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     r = sub.add_parser("run", help="run the golden questions through an agent")
-    r.add_argument("--agent", choices=[*sorted(AGENTS), "claude"], required=True)
+    r.add_argument("--agent", choices=[*sorted(AGENTS), *LLM_AGENTS], required=True)
     r.add_argument("--db", type=Path, default=None, help="warehouse (default: RETAIL_MCP_DB)")
     r.add_argument("--ids", nargs="*", help="only these question ids")
     r.add_argument("--category", nargs="*", help="only these categories (prefix match)")
@@ -101,10 +140,12 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--concurrency", type=int, default=4)
     r.add_argument("--out", type=Path, help="run file (default: evals/runs/<agent>-<time>.json)")
     r.add_argument("--min-accuracy", type=float, help="exit 1 if accuracy is below this")
-    r.add_argument("--model", default=DEFAULT_MODEL, help="claude agent: model id")
+    r.add_argument("--model", help=f"LLM agents: model id (claude default: {DEFAULT_MODEL}; "
+                                   "required for openai)")
     r.add_argument("--effort", default="medium",
                    choices=["low", "medium", "high", "xhigh", "max"], help="claude agent: effort")
-    r.add_argument("--max-turns", type=int, default=15, help="claude agent: API calls per question")
+    r.add_argument("--max-turns", type=int, default=15, help="LLM agents: API calls per question")
+    _openai_args(r)
 
     rep = sub.add_parser("report", help="print the summary of a saved run")
     rep.add_argument("run_file", type=Path)
@@ -112,13 +153,16 @@ def main(argv: list[str] | None = None) -> int:
 
     jd = sub.add_parser("judge", help="LLM-judge the open answers of a saved run (costs money)")
     jd.add_argument("run_file", type=Path)
-    jd.add_argument("--model", default=DEFAULT_MODEL)
+    jd.add_argument("--provider", choices=["anthropic", "openai"], default="anthropic")
+    jd.add_argument("--model", help=f"judge model (anthropic default: {DEFAULT_MODEL}; "
+                                    "required for openai)")
     jd.add_argument("--effort", default="medium",
                     choices=["low", "medium", "high", "xhigh", "max"])
     jd.add_argument("--calibrate", type=int, default=40,
                     help="also judge this many rule-scored answers, to measure agreement")
     jd.add_argument("--concurrency", type=int, default=4)
     jd.add_argument("--rejudge", action="store_true", help="judge again items already judged")
+    _openai_args(jd)
 
     lb = sub.add_parser("label", help="label answers yourself (blind), for the kappa check")
     lb.add_argument("run_file", type=Path)
@@ -160,20 +204,29 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "kappa":
             print(format_agreement(agreement(run, load_labels(args.labels))))
             return 0
-        judge = Judge(model=args.model, effort=args.effort)
+        if args.provider == "openai":
+            if not args.model:
+                ap.error("--provider openai needs --model (the exact OpenAI model id)")
+            judge = OpenAIJudge(args.model, args.reasoning_effort, _pricing(args))
+        else:
+            args.model = args.model or DEFAULT_MODEL
+            judge = Judge(model=args.model, effort=args.effort)
         counts = asyncio.run(judge_run(run, judge, args.calibrate, args.concurrency,
                                        args.rejudge))
         judged = [r["judge"] for r in run["results"] if r.get("judge")]
         if judged and all(j["verdict"] is None for j in judged):
             print(f"Every judge call failed, nothing saved. First error: {judged[0]['rationale']}")
-            if "authentication" in judged[0]["rationale"].lower():
-                print("Sign in with `ant auth login`, or set ANTHROPIC_API_KEY, then retry.")
+            hint = _auth_hint(judged[0]["rationale"], args.provider)
+            if hint:
+                print(hint)
             return 2
         run["summary"] = summarize([Result(**r) for r in run["results"]])
+        usages = [(r.get("judge") or {}).get("usage", {}) for r in run["results"]]
         run["judge_summary"] = {
-            "model": args.model, "effort": args.effort, **counts,
-            "cost_micro_usd": sum((r.get("judge") or {}).get("usage", {}).get("cost_micro_usd", 0)
-                                  for r in run["results"]),
+            "provider": args.provider, "model": args.model, **counts,
+            "effort": args.effort if args.provider == "anthropic" else args.reasoning_effort,
+            "cost_micro_usd": sum(u.get("cost_micro_usd", 0) for u in usages),
+            "cost_unknown": any(u.get("cost_unknown") for u in usages),
         }
         args.run_file.write_text(json.dumps(run, indent=1, default=str), encoding="utf-8")
         print(report(run))
@@ -183,19 +236,26 @@ def main(argv: list[str] | None = None) -> int:
 
     logging.getLogger("retail_mcp").setLevel(logging.WARNING)  # per-call logs are in the trace
     settings = Settings(db_path=args.db) if args.db else Settings()
+    provider = "openai" if args.agent == "openai" else "anthropic"
     if args.agent == "claude":
+        args.model = args.model or DEFAULT_MODEL
         agent = ClaudeAgent(model=args.model, effort=args.effort, max_turns=args.max_turns)
+    elif args.agent == "openai":
+        if not args.model:
+            ap.error("--agent openai needs --model (the exact OpenAI model id)")
+        agent = OpenAIAgent(args.model, args.reasoning_effort, args.max_turns, _pricing(args))
     else:
         agent = AGENTS[args.agent]()
     questions = load_questions(ids=args.ids, categories=args.category, limit=args.limit)
-    if args.agent == "claude" and questions:
+    if args.agent in LLM_AGENTS and questions:
         # One question first, so a missing key or wrong model fails once, not 297 times.
         [first] = asyncio.run(run_eval(questions[:1], agent, settings, args.transport,
                                        progress=False))
         if first.error:
             print(f"Aborting: the first question failed with {first.error}")
-            if "authentication" in first.error.lower():
-                print("Sign in with `ant auth login`, or set ANTHROPIC_API_KEY, then retry.")
+            hint = _auth_hint(first.error, provider)
+            if hint:
+                print(hint)
             return 2
         rest = asyncio.run(run_eval(questions[1:], agent, settings, args.transport,
                                     args.concurrency))
@@ -207,7 +267,11 @@ def main(argv: list[str] | None = None) -> int:
         f"{agent.name}-{datetime.now().strftime('%Y%m%d-%H%M%S')}.json")
     meta = {"transport": args.transport}
     if args.agent == "claude":
-        meta |= {"model": args.model, "effort": args.effort, "max_turns": args.max_turns}
+        meta |= {"provider": provider, "model": args.model, "effort": args.effort,
+                 "max_turns": args.max_turns}
+    elif args.agent == "openai":
+        meta |= {"provider": provider, "model": args.model,
+                 "reasoning_effort": args.reasoning_effort, "max_turns": args.max_turns}
     run = save_run(out, agent, results, settings, meta)
     print(report(run))
     print(f"\nsaved {out}")

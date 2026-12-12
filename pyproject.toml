@@ -18,7 +18,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # claude agent in the eval harness (retail-eval run --agent claude)
-eval = ["anthropic>=2.0"]
+eval = ["anthropic>=2.0", "openai>=1.0"]
 dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.5"]
 
 [project.scripts]

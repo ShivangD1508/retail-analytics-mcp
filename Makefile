@@ -1,4 +1,4 @@
-.PHONY: setup data warehouse golden test smoke eval-oracle eval-claude lint serve all
+.PHONY: setup data warehouse golden test smoke eval-oracle eval-claude eval-openai lint serve all
 
 ORDERS ?= 50000
 MODEL ?= claude-opus-5-5
@@ -32,6 +32,12 @@ eval-oracle:
 # Real Claude through the MCP tools; costs money. `ant auth login` or set ANTHROPIC_API_KEY.
 eval-claude:
 	retail-eval run --agent claude --model $(MODEL) --effort $(EFFORT) --limit $(LIMIT)
+
+# An OpenAI model through the same tools; costs money. Needs OPENAI_API_KEY.
+# make eval-openai OPENAI_MODEL=<id> PRICE_IN=<usd per 1M> PRICE_OUT=<usd per 1M>
+eval-openai:
+	retail-eval run --agent openai --model $(OPENAI_MODEL) --limit $(LIMIT) \
+		$(if $(PRICE_IN),--price-in $(PRICE_IN)) $(if $(PRICE_OUT),--price-out $(PRICE_OUT))
 
 lint:
 	ruff check src tests evals scripts/smoke_test.py scripts/load_warehouse.py

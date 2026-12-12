@@ -143,6 +143,32 @@ Caveats: the judge defaults to the same model family as the agent and may favour
 its own, which is one more reason to check it against your labels; and calibration items come
 with an exact reference answer, so they are easier to judge than open ones.
 
+### OpenAI agent and judge
+
+The same eval runs on OpenAI models, so you can compare providers and have one provider's
+model judge the other's answers (a judge from the same family as the agent may share its
+blind spots).
+
+```bash
+pip install -e ".[dev,eval]"
+export OPENAI_API_KEY=...        # PowerShell: $env:OPENAI_API_KEY="..."; never commit it
+retail-eval run --agent openai --model <model-id> --limit 20 \
+  --price-in <usd-per-1M-input> --price-out <usd-per-1M-output>
+retail-eval judge evals/runs/<claude-run>.json --provider openai --model <model-id> \
+  --price-in ... --price-out ...
+retail-eval compare evals/runs/<claude-run>.json evals/runs/<openai-run>.json
+```
+
+- `--model` is required: use the exact id from OpenAI's model list, and pick one that supports
+  function calling.
+- OpenAI prices change and differ by model, so no price table ships with the code: pass the
+  prices from OpenAI's pricing page, or the report shows tokens with "cost unknown".
+- `--reasoning-effort` applies to OpenAI reasoning models only; leave it out for the others.
+- The agent sees the same server instructions and tools and submits through the same
+  `submit_answer` tool (strict JSON schema) as the Claude agent, so scores are comparable.
+- Budget tip: use a dedicated API key for this project and set a monthly limit in the
+  provider's console; start with `--limit 20`.
+
 ### Comparing runs
 
 Every change (a different model or effort, a prompt edit, a tool fix) should be judged by

@@ -105,10 +105,10 @@ evals/                   golden question set (297 questions), eval docs
 
 - [x] **v0.1, core:** MCP server, analysis tools, 6 guardrail layers, tests, CI
 - [x] **Evals (framework):** 297 golden questions with gold answers computed from the
-      warehouse; rule scorer; harness with scripted reference agents at 100% in CI; Claude
-      agent through the MCP tools (accuracy, tool selection, cost, latency); LLM-as-judge with
+      warehouse; rule scorer; harness with scripted reference agents at 100% in CI; Claude and
+      OpenAI agents through the MCP tools (accuracy, tool selection, cost, latency); LLM-as-judge with
       a Cohen's κ check against human labels; run comparison with paired bootstrap CIs and
-      McNemar. See [evals/README.md](evals/README.md). Live Claude results: not yet published
+      McNemar. See [evals/README.md](evals/README.md). Live model results: not yet published
 - [ ] **Injection defense:** treat review text as untrusted; detect/neutralize instructions in data
 - [ ] **Red teaming:** promptfoo / garak attack suite, before/after blocked-attack rate
 - [ ] **Observability:** Langfuse traces, p95 latency and cost per 1K queries
