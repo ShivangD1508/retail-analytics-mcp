@@ -15,6 +15,9 @@ on:
       limit:
         description: "Number of questions (empty = all 297)"
         default: "20"
+      calibrate:
+        description: "LLM judge: rule-scored answers to also judge, for agreement (0 = none)"
+        default: "20"
 
 jobs:
   eval:
@@ -37,6 +40,14 @@ jobs:
         run: |
           retail-eval run --agent claude --model "$MODEL" --effort "$EFFORT" \
             ${LIMIT:+--limit "$LIMIT"} --out evals/runs/claude.json | tee report.txt
+      - name: LLM judge (open answers + calibration sample)
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          MODEL: ${{ inputs.model }}
+          CALIBRATE: ${{ inputs.calibrate }}
+        run: |
+          retail-eval judge evals/runs/claude.json --model "$MODEL" --calibrate "$CALIBRATE" \
+            | tee report.txt
       - name: Summary
         if: always()
         run: |

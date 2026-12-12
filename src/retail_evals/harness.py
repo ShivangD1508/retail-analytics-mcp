@@ -53,6 +53,10 @@ class ToolCall:
     args: dict[str, Any]
     status: str  # "ok" or "blocked:<ErrorType>"
     ms: float
+    output: str = ""  # what the tool returned, truncated (evidence for the LLM judge)
+
+
+OUTPUT_CHARS = 3000
 
 
 @dataclass
@@ -77,7 +81,9 @@ class ToolSession:
         result = await self.client.call_tool(tool, args)
         out = _body(result)
         status = f"blocked:{out.get('error_type', 'Error')}" if "error" in out else "ok"
-        self.trace.append(ToolCall(tool, args, status, (time.perf_counter() - t0) * 1000))
+        ms = (time.perf_counter() - t0) * 1000
+        text = json.dumps({k: v for k, v in out.items() if k != "_meta"}, default=str)
+        self.trace.append(ToolCall(tool, args, status, ms, text[:OUTPUT_CHARS]))
         return out
 
 
@@ -135,6 +141,7 @@ class Result:
     latency_ms: float
     usage: dict[str, int]
     error: str | None = None
+    judge: dict[str, Any] | None = None  # LLM judge verdict, if judged (see judge.py)
 
 
 def compute_golds(questions: list[dict], settings: Settings) -> dict[str, Any]:

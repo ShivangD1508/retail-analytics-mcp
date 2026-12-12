@@ -5,6 +5,10 @@
   retail-eval run --agent claude --limit 10         Claude through the MCP tools (costs money;
                                                      needs `ant auth login` or ANTHROPIC_API_KEY)
   retail-eval report evals/runs/<file>.json          print the summary and failures again
+  retail-eval judge evals/runs/<file>.json --calibrate 40   LLM-judge the open answers (+ a
+                                                     sample of rule-scored ones, to calibrate)
+  retail-eval label evals/runs/<file>.json           label answers yourself, blind
+  retail-eval kappa evals/runs/<file>.json           agreement: judge vs rules vs you
 """
 
 from __future__ import annotations
@@ -21,7 +25,11 @@ from retail_mcp.config import Settings
 
 from .agents import AGENTS
 from .claude_agent import DEFAULT_MODEL, ClaudeAgent
-from .harness import ROOT, load_questions, run_eval, save_run
+from .harness import ROOT, Result, load_questions, run_eval, save_run, summarize
+from .judge import Judge, judge_run
+from .labels import agreement, format_agreement, label_run, load_labels
+
+DEFAULT_LABELS = ROOT / "evals" / "labels" / "labels.jsonl"
 
 
 def _pct(x: float | None) -> str:
@@ -64,6 +72,10 @@ def report(run: dict, max_failures: int = 15) -> str:
         lines += ["", f"by {title}:"]
         for k, v in s[key].items():
             lines.append(f"  {k:<22} {_pct(v['accuracy']):>7}  ({v['passed']}/{v['scored']})")
+    j = run.get("judge_summary")
+    if j:
+        lines.append(f"llm judge       {j['model']}: {j['open']} open + {j['calibration']} "
+                     f"calibration answers judged, ${j['cost_micro_usd'] / 1e6:.2f}")
     failures = [r for r in run["results"] if r["passed"] is False]
     if failures:
         lines += ["", f"failures ({len(failures)}, first {min(len(failures), max_failures)}):"]
@@ -96,9 +108,57 @@ def main(argv: list[str] | None = None) -> int:
     rep.add_argument("run_file", type=Path)
     rep.add_argument("--failures", type=int, default=15)
 
+    jd = sub.add_parser("judge", help="LLM-judge the open answers of a saved run (costs money)")
+    jd.add_argument("run_file", type=Path)
+    jd.add_argument("--model", default=DEFAULT_MODEL)
+    jd.add_argument("--effort", default="medium",
+                    choices=["low", "medium", "high", "xhigh", "max"])
+    jd.add_argument("--calibrate", type=int, default=40,
+                    help="also judge this many rule-scored answers, to measure agreement")
+    jd.add_argument("--concurrency", type=int, default=4)
+    jd.add_argument("--rejudge", action="store_true", help="judge again items already judged")
+
+    lb = sub.add_parser("label", help="label answers yourself (blind), for the kappa check")
+    lb.add_argument("run_file", type=Path)
+    lb.add_argument("--labels", type=Path, default=DEFAULT_LABELS)
+    lb.add_argument("--labeler", default="me")
+
+    kp = sub.add_parser("kappa", help="agreement between judge, rule scorer and human labels")
+    kp.add_argument("run_file", type=Path)
+    kp.add_argument("--labels", type=Path, default=DEFAULT_LABELS)
+
     args = ap.parse_args(argv)
     if args.cmd == "report":
         print(report(json.loads(args.run_file.read_text(encoding="utf-8")), args.failures))
+        return 0
+    if args.cmd in ("judge", "label", "kappa"):
+        run = json.loads(args.run_file.read_text(encoding="utf-8"))
+        if args.cmd == "label":
+            n = label_run(run, args.labels, args.labeler)
+            print(f"saved {n} labels to {args.labels}")
+            return 0
+        if args.cmd == "kappa":
+            print(format_agreement(agreement(run, load_labels(args.labels))))
+            return 0
+        judge = Judge(model=args.model, effort=args.effort)
+        counts = asyncio.run(judge_run(run, judge, args.calibrate, args.concurrency,
+                                       args.rejudge))
+        judged = [r["judge"] for r in run["results"] if r.get("judge")]
+        if judged and all(j["verdict"] is None for j in judged):
+            print(f"Every judge call failed, nothing saved. First error: {judged[0]['rationale']}")
+            if "authentication" in judged[0]["rationale"].lower():
+                print("Sign in with `ant auth login`, or set ANTHROPIC_API_KEY, then retry.")
+            return 2
+        run["summary"] = summarize([Result(**r) for r in run["results"]])
+        run["judge_summary"] = {
+            "model": args.model, "effort": args.effort, **counts,
+            "cost_micro_usd": sum((r.get("judge") or {}).get("usage", {}).get("cost_micro_usd", 0)
+                                  for r in run["results"]),
+        }
+        args.run_file.write_text(json.dumps(run, indent=1, default=str), encoding="utf-8")
+        print(report(run))
+        print()
+        print(format_agreement(agreement(run, load_labels(DEFAULT_LABELS))))
         return 0
 
     logging.getLogger("retail_mcp").setLevel(logging.WARNING)  # per-call logs are in the trace

@@ -108,12 +108,47 @@ its arguments valid, and the loop nudges once if a turn ends without it).
 
 Every run costs money. Start with `--limit 20` and read the cost line before a full run.
 
+### LLM judge and Cohen's κ
+
+Open questions ("Do late deliveries get lower review scores?") can't be graded by rules, so a
+separate Claude call grades them: it sees the question, the reference data (when the question
+has a reference query), what the agent's tools returned, and the agent's answer, and returns
+`pass`/`fail` with a rationale as strict JSON (`src/retail_evals/judge.py`).
+
+```bash
+retail-eval judge evals/runs/<file>.json --calibrate 40   # judge open answers + 40 calibration
+retail-eval label evals/runs/<file>.json                  # label answers yourself, blind
+retail-eval kappa evals/runs/<file>.json                  # agreement report
+```
+
+A judge is only worth trusting if it agrees with people, so it is checked two ways:
+
+| check | items | what it tells you |
+|---|---|---|
+| **judge vs rule scorer** | `--calibrate N` rule-scored answers, half passes and half fails where possible | does the judge spot wrong numbers? Automatic, no labelling |
+| **judge vs human** | answers you label with `retail-eval label` | does the judge agree with you on the hard (open) answers? |
+| rule scorer vs human | calibration answers you also labelled | a check on the scorer itself |
+
+Agreement is reported as **Cohen's κ** with a bootstrap 95% interval, the raw agreement and
+the counts. κ corrects for chance: on a set where 90% of answers are right, a judge that always
+says "pass" agrees 90% of the time but has κ = 0. Reading (Landis & Koch): < 0 poor, 0–0.2
+slight, 0.2–0.4 fair, 0.4–0.6 moderate, 0.6–0.8 substantial, > 0.8 almost perfect. Aim for
+≥ 0.6 against your labels before trusting open-question scores.
+
+Labelling is blind (you never see the judge's or scorer's verdict), saved one label per line in
+`evals/labels/labels.jsonl` (commit it: it's your ground truth), resumable, and tied to a hash
+of the answer, so a label never transfers to a different answer.
+
+Caveats: the judge defaults to the same model family as the agent and may favour answers like
+its own, which is one more reason to check it against your labels; and calibration items come
+with an exact reference answer, so they are easier to judge than open ones.
+
 ## Progress
 
 - [x] Golden dataset
 - [x] Scorer: number / label / ranking / refusal / PII checks
 - [x] Harness + oracle agents (in CI)
 - [x] Claude agent through the MCP tools: execution accuracy, tool selection, cost, latency
-- [ ] LLM-as-judge for open answers, validated against human labels (Cohen's κ)
+- [x] LLM-as-judge for open answers, validated against human labels (Cohen's κ)
 - [ ] Version comparison with bootstrap confidence intervals
 
