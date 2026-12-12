@@ -119,10 +119,10 @@ def templated() -> list[dict]:
         add("count", "number",
             # "every customer on record": otherwise excluding canceled orders (as the server's
             # revenue definition does) is a fair reading too, and gives a different count.
-            pick(["How many distinct customers live in {n} ({s}), counting every customer on "
-                  "record?",
-                  "How many unique customers are based in {s} (all customers on record, any "
-                  "order status)?"], i, s=s, n=STATE_NAMES[s]),
+            pick([("How many distinct customers live in {n} ({s}), counting every customer on "
+                  "record?"),
+                  ("How many unique customers are based in {s} (all customers on record, any "
+                  "order status)?")], i, s=s, n=STATE_NAMES[s]),
             f"SELECT COUNT(DISTINCT customer_unique_id) FROM customers WHERE customer_state = '{s}'")
         add("count", "number",
             pick(["How many sellers are located in {s}?",
