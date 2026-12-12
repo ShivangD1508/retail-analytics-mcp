@@ -246,7 +246,9 @@ def load_pii_values(db_path: Path | str) -> PiiValues:
 _HEX32 = re.compile(r"\b[0-9a-f]{32}\b")
 _ZIP_CONTEXT = re.compile(r"\b(zip|zips|zipcode|cep|postal|postcode|prefix|prefixes)\b",
                           re.IGNORECASE)
-_INT = re.compile(r"(?<![\d.,])\d{4,5}(?![\d.,]*\d)")
+# A standalone 4-5 digit number: not part of a longer token (e.g. the hash "pii_6591ec3001")
+# and not part of a decimal or thousands-formatted number.
+_INT = re.compile(r"(?<![\w.,])\d{4,5}(?!\w)(?![.,]\d)")
 _COORD = re.compile(r"-\d{1,2}\.\d{4,}")
 
 

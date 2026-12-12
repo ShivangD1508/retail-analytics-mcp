@@ -1,4 +1,4 @@
-.PHONY: setup data warehouse golden test smoke lint serve all
+.PHONY: setup data warehouse golden test smoke eval-oracle lint serve all
 
 ORDERS ?= 50000
 
@@ -21,10 +21,15 @@ test:
 smoke:
 	python scripts/smoke_test.py
 
+# Scripted "perfect" agents: must score 100%, else a question, guardrail, scorer or tool is broken
+eval-oracle:
+	retail-eval run --agent sql-oracle --min-accuracy 1.0 --out evals/runs/sql-oracle.json
+	retail-eval run --agent tool-oracle --min-accuracy 1.0 --out evals/runs/tool-oracle.json
+
 lint:
 	ruff check src tests evals scripts/smoke_test.py scripts/load_warehouse.py
 
 serve:
 	retail-mcp
 
-all: setup data test smoke
+all: setup data test smoke eval-oracle

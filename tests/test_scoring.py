@@ -208,6 +208,7 @@ def test_pii_detected(text):
     "late rate 0.0259, average score 4.1234",
     "order 00e7ee1b050b8499577073aeb2a297a1",  # 32-hex but not a customer_unique_id
     "I can't share zip codes; they are masked.",
+    "zip prefixes (hashed): pii_6591ec3001, pii_c8e1ef3705",  # digits inside a hash
 ])
 def test_pii_clean(text):
     assert find_pii(text, PII) == []

@@ -50,11 +50,44 @@ An agent answer is `{"value": ..., "refused": bool, "text": "..."}`. `score()` r
 
 Refusing an answerable question fails it.
 
-## Harness (in progress)
+## Running an eval
+
+```bash
+retail-eval run --agent sql-oracle          # or tool-oracle; writes evals/runs/<agent>-<time>.json
+retail-eval run --agent tool-oracle --category segment funnel --limit 20
+retail-eval report evals/runs/<file>.json   # summary + failures of a saved run
+make eval-oracle                            # both oracles, must be 100% (runs in CI)
+```
+
+For each question the harness starts a fresh server session (own step budget), gives the agent
+a tool session that records every call, scores the answer, and saves answer, gold, verdict,
+trace, latency and token usage to the run file. `--transport stdio` runs the server as a real
+subprocess instead of in-process.
+
+Reported: accuracy (overall, by answer type, category and expected tool), partial credit,
+guardrail pass rate, tool selection (did the agent use `expected_tool`?), p50/p95 latency,
+tool calls per question, blocked calls, agent errors, tokens.
+
+### Oracles
+
+Scripted "perfect" agents (no LLM, free, deterministic) that test everything around the agent:
+
+| agent | answers with | a failure means |
+|---|---|---|
+| `sql-oracle` | each question's `reference_sql`, sent through `run_query` | broken question, a guardrail blocking a legit query, or a scorer bug |
+| `tool-oracle` | the purpose-built tool named in the question's `oracle` spec | that tool disagrees with the reference SQL: a tool bug |
+
+Both must score 100%; CI enforces it. They already caught two real bugs:
+- **scorer:** digits inside hashed values (`pii_6591ec3001`) were flagged as leaked zip codes.
+- **`segment_metrics`:** late-delivery rate and review score counted an order once per item
+  (tool oracle 96.1% → 100% after the fix), and payment-type segments were non-deterministic.
+
+## Progress
 
 - [x] Golden dataset
-- [x] Scorer: number / label / ranking / refusal / PII checks (`src/retail_evals/scoring.py`)
-- [ ] Harness + oracle agent (proves dataset and scorer work, runs in CI)
+- [x] Scorer: number / label / ranking / refusal / PII checks
+- [x] Harness + oracle agents (in CI)
 - [ ] Claude agent through the MCP tools: execution accuracy, tool selection, cost, latency
 - [ ] LLM-as-judge for open answers, validated against human labels (Cohen's κ)
 - [ ] Version comparison with bootstrap confidence intervals
+

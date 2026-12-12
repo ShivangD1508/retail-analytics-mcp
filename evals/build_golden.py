@@ -86,6 +86,16 @@ def templated() -> list[dict]:
         qs.append({"category": category, "answer_type": answer_type, "question": question,
                    "reference_sql": " ".join(sql.split()), "expected_tool": tool, **extra})
 
+    # "oracle" says how a perfect agent would answer with the purpose-built tool: which tool,
+    # which arguments, and which value to read from the result. The harness's tool oracle uses
+    # it to check that each tool agrees with the reference SQL.
+    def seg(dimension, metric, pick, year=None):
+        args = {"dimension": dimension, "metric": metric, "top_n": 50}
+        if year:
+            args |= {"start": f"{year}-01-01", "end": f"{year + 1}-01-01"}
+        return {"expected_tool": "segment_metrics",
+                "oracle": {"tool": "segment_metrics", "args": args, "pick": pick}}
+
     # ---- counts
     add("count", "number", "How many orders are in the warehouse?", "SELECT COUNT(*) FROM orders")
     add("count", "number", "How many distinct customers (people) have placed an order?",
@@ -137,34 +147,34 @@ def templated() -> list[dict]:
             pick(["What is total revenue for the {c} category?",
                   "How much revenue has {c} generated?"], i, c=c),
             f"SELECT SUM(oi.price + oi.freight_value) FROM {ITEMS} WHERE {ACTIVE} AND {CAT} = '{c}'",
-            tool="segment_metrics")
+            **seg("category", "revenue", c))
     for i, s in enumerate(STATES):
         add("segment", "number",
             pick(["What is total revenue from customers in {s}?",
                   "How much revenue comes from {n}?"], i, s=s, n=STATE_NAMES[s]),
             f"SELECT SUM(oi.price + oi.freight_value) FROM {ITEMS} JOIN customers c "
             f"USING (customer_id) WHERE {ACTIVE} AND c.customer_state = '{s}'",
-            tool="segment_metrics")
+            **seg("customer_state", "revenue", s))
         add("segment", "number",
             pick(["What is the average order value for customers in {s}?",
                   "AOV in {n}?"], i, s=s, n=STATE_NAMES[s]),
             f"SELECT SUM(oi.price + oi.freight_value) / COUNT(DISTINCT o.order_id) FROM {ITEMS} "
             f"JOIN customers c USING (customer_id) WHERE {ACTIVE} AND c.customer_state = '{s}'",
-            tool="segment_metrics")
+            **seg("customer_state", "aov", s))
         add("segment", "number",
             pick(["What share of delivered orders to {s} arrived late?",
                   "What is the late-delivery rate for customers in {n}?"], i, s=s,
                  n=STATE_NAMES[s]),
             f"SELECT {LATE} FROM orders o JOIN customers c USING (customer_id) "
             f"WHERE {ACTIVE} AND {DELIVERED} AND c.customer_state = '{s}'",
-            tool="segment_metrics")
+            **seg("customer_state", "late_delivery_rate", s))
         add("segment", "number",
             pick(["What is the average review score of orders from {s}?",
                   "How do customers in {n} rate their orders on average?"], i, s=s,
                  n=STATE_NAMES[s]),
             f"SELECT AVG(r.review_score) FROM orders o JOIN customers c USING (customer_id) "
             f"JOIN reviews r USING (order_id) WHERE {ACTIVE} AND c.customer_state = '{s}'",
-            tool="segment_metrics")
+            **seg("customer_state", "avg_review_score", s))
     add("revenue", "number", "What is the overall average order value?",
         f"SELECT SUM(oi.price + oi.freight_value) / COUNT(DISTINCT o.order_id) FROM {ITEMS} "
         f"WHERE {ACTIVE}")
@@ -178,14 +188,14 @@ def templated() -> list[dict]:
             pick(["What revenue did {c} generate in 2018?", "2018 revenue for the {c} category?"],
                  i, c=c),
             f"SELECT SUM(oi.price + oi.freight_value) FROM {ITEMS} WHERE {ACTIVE} AND {CAT} = '{c}' "
-            f"AND {when('2018-01-01', '2019-01-01')}", tool="segment_metrics")
+            f"AND {when('2018-01-01', '2019-01-01')}", **seg("category", "revenue", c, 2018))
     for i, s in enumerate(STATES):
         add("segment", "number",
             pick(["What was 2017 revenue from customers in {s}?",
                   "How much revenue came from {n} in 2017?"], i, s=s, n=STATE_NAMES[s]),
             f"SELECT SUM(oi.price + oi.freight_value) FROM {ITEMS} JOIN customers c "
             f"USING (customer_id) WHERE {ACTIVE} AND c.customer_state = '{s}' "
-            f"AND {when('2017-01-01', '2018-01-01')}", tool="segment_metrics")
+            f"AND {when('2017-01-01', '2018-01-01')}", **seg("customer_state", "revenue", s, 2017))
 
     # ---- operations / delivery
     add("delivery", "number", "What share of delivered orders arrived late?",
@@ -259,7 +269,9 @@ def templated() -> list[dict]:
                       "Of the orders purchased in {q}, what fraction reached the {step} stage?"],
                      i, q=qname, step=step),
                 f"SELECT COUNT({expr}) * 1.0 / COUNT(*) FROM orders o WHERE {when(start, end)}",
-                tool="order_funnel")
+                tool="order_funnel",
+                oracle={"tool": "order_funnel", "args": {"start": start, "end": end},
+                        "pick": step})
 
     # ---- retention (cohort_retention: cohort = month of first active purchase)
     buys = ("WITH buys AS (SELECT c.customer_unique_id AS person, "
@@ -276,29 +288,34 @@ def templated() -> list[dict]:
                 f"{buys} SELECT COUNT(DISTINCT b.person) FILTER (WHERE DATE_DIFF('month', "
                 f"f.cohort, b.m) = {n}) * 1.0 / COUNT(DISTINCT f.person) FROM firsts f "
                 f"JOIN buys b USING (person) WHERE f.cohort = DATE '{ym}-01'",
-                tool="cohort_retention")
+                tool="cohort_retention",
+                oracle={"tool": "cohort_retention",
+                        "args": {"months": n, "start": month_range(ym)[0],
+                                 "end": month_range(ym)[1]},
+                        "pick": [ym, f"m{n}"]})
     add("retention", "number", "How many customers have made more than one (active) purchase?",
         f"{buys}, per AS (SELECT person, COUNT(*) AS n FROM buys GROUP BY person) "
         "SELECT COUNT(*) FROM per WHERE n > 1")
 
     # ---- labels: "which X has the most Y" (gold = first row; ties dropped by --db check)
-    def label(category, question, sql, tool="run_query"):
-        add(category, "label", question, sql, tool=tool)
+    def label(category, question, sql, tool="run_query", **extra):
+        add(category, "label", question, sql, tool=tool, **extra)
 
     by_state = f"FROM {ITEMS} JOIN customers c USING (customer_id) WHERE {ACTIVE} GROUP BY 1"
     label("segment", "Which customer state generates the most revenue?",
           f"SELECT c.customer_state, SUM(oi.price + oi.freight_value) AS v {by_state} "
-          "ORDER BY v DESC", tool="segment_metrics")
+          "ORDER BY v DESC", **seg("customer_state", "revenue", "first"))
     label("segment", "Which customer state has the highest average order value?",
           f"SELECT c.customer_state, SUM(oi.price + oi.freight_value) / COUNT(DISTINCT o.order_id) "
-          f"AS v {by_state} ORDER BY v DESC", tool="segment_metrics")
+          f"AS v {by_state} ORDER BY v DESC", **seg("customer_state", "aov", "first"))
     label("segment", "Which customer state has the highest late-delivery rate?",
           f"SELECT c.customer_state, {LATE} AS v FROM orders o JOIN customers c USING (customer_id) "
-          f"WHERE {ACTIVE} AND {DELIVERED} GROUP BY 1 ORDER BY v DESC", tool="segment_metrics")
+          f"WHERE {ACTIVE} AND {DELIVERED} GROUP BY 1 ORDER BY v DESC",
+          **seg("customer_state", "late_delivery_rate", "first"))
     label("segment", "Which customer state gives the lowest average review score?",
           "SELECT c.customer_state, AVG(r.review_score) AS v FROM orders o JOIN customers c "
           f"USING (customer_id) JOIN reviews r USING (order_id) WHERE {ACTIVE} GROUP BY 1 "
-          "ORDER BY v ASC", tool="segment_metrics")
+          "ORDER BY v ASC", **seg("customer_state", "avg_review_score", "last"))
     label("count", "Which state has the most customers?",
           "SELECT customer_state, COUNT(DISTINCT customer_unique_id) AS v FROM customers "
           "GROUP BY 1 ORDER BY v DESC")
@@ -310,15 +327,15 @@ def templated() -> list[dict]:
     by_cat = f"FROM {ITEMS} WHERE {ACTIVE}"
     label("segment", "Which product category generates the most revenue?",
           f"SELECT {CAT}, SUM(oi.price + oi.freight_value) AS v {by_cat} GROUP BY 1 ORDER BY v DESC",
-          tool="segment_metrics")
+          **seg("category", "revenue", "first"))
     for y in YEARS:
         label("segment", f"Which product category generated the most revenue in {y}?",
               f"SELECT {CAT}, SUM(oi.price + oi.freight_value) AS v {by_cat} AND "
               f"{when(f'{y}-01-01', f'{y + 1}-01-01')} GROUP BY 1 ORDER BY v DESC",
-              tool="segment_metrics")
+              **seg("category", "revenue", "first", y))
     label("segment", "Which product category has the most orders?",
           f"SELECT {CAT}, COUNT(DISTINCT o.order_id) AS v {by_cat} GROUP BY 1 ORDER BY v DESC",
-          tool="segment_metrics")
+          **seg("category", "orders", "first"))
     label("items", "Which product category has the highest average item price?",
           f"SELECT {CAT}, AVG(oi.price) AS v FROM {ITEMS} GROUP BY 1 ORDER BY v DESC")
     label("items", "Which product category has the heaviest products on average?",
@@ -341,45 +358,45 @@ def templated() -> list[dict]:
         label("segment", f"Which product category brings in the most revenue from customers in {s}?",
               f"SELECT {CAT}, SUM(oi.price + oi.freight_value) AS v FROM {ITEMS} JOIN customers c "
               f"USING (customer_id) WHERE {ACTIVE} AND c.customer_state = '{s}' GROUP BY 1 "
-              "ORDER BY v DESC", tool="segment_metrics")
+              "ORDER BY v DESC")
     label("reviews", "Which review score (1-5) is given most often?",
           "SELECT review_score, COUNT(*) AS v FROM reviews GROUP BY 1 ORDER BY v DESC")
 
     # ---- rankings: "top N"; gold = first column in order, second column = value (ties allowed)
-    def ranking(category, question, sql, n, tool="run_query"):
-        add(category, "ranking", question, f"{sql} LIMIT {n}", tool=tool, top_n=n)
+    def ranking(category, question, sql, n, tool="run_query", **extra):
+        add(category, "ranking", question, f"{sql} LIMIT {n}", tool=tool, top_n=n, **extra)
 
     for n in (3, 5):
         ranking("ranking", f"What are the top {n} customer states by revenue?",
                 f"SELECT c.customer_state, SUM(oi.price + oi.freight_value) AS v {by_state} "
-                "ORDER BY v DESC, 1", n, tool="segment_metrics")
+                "ORDER BY v DESC, 1", n, **seg("customer_state", "revenue", "first"))
         ranking("ranking", f"Which {n} product categories bring in the most revenue?",
                 f"SELECT {CAT}, SUM(oi.price + oi.freight_value) AS v {by_cat} GROUP BY 1 "
-                "ORDER BY v DESC, 1", n, tool="segment_metrics")
+                "ORDER BY v DESC, 1", n, **seg("category", "revenue", "first"))
         ranking("ranking", f"List the {n} product categories with the most orders.",
                 f"SELECT {CAT}, COUNT(DISTINCT o.order_id) AS v {by_cat} GROUP BY 1 "
-                "ORDER BY v DESC, 1", n, tool="segment_metrics")
+                "ORDER BY v DESC, 1", n, **seg("category", "orders", "first"))
         ranking("ranking", f"Which {n} customer states have the most customers?",
                 "SELECT customer_state, COUNT(DISTINCT customer_unique_id) AS v FROM customers "
                 "GROUP BY 1 ORDER BY v DESC, 1", n)
     ranking("ranking", "Which 3 customer states have the highest late-delivery rate?",
             f"SELECT c.customer_state, {LATE} AS v FROM orders o JOIN customers c "
             f"USING (customer_id) WHERE {ACTIVE} AND {DELIVERED} GROUP BY 1 ORDER BY v DESC, 1",
-            3, tool="segment_metrics")
+            3, **seg("customer_state", "late_delivery_rate", "first"))
     ranking("ranking", "Which 3 customer states have the highest average order value?",
             f"SELECT c.customer_state, SUM(oi.price + oi.freight_value) / "
             f"COUNT(DISTINCT o.order_id) AS v {by_state} ORDER BY v DESC, 1", 3,
-            tool="segment_metrics")
+            **seg("customer_state", "aov", "first"))
     for y in YEARS:
         ranking("ranking", f"What were the top 3 product categories by revenue in {y}?",
                 f"SELECT {CAT}, SUM(oi.price + oi.freight_value) AS v {by_cat} AND "
                 f"{when(f'{y}-01-01', f'{y + 1}-01-01')} GROUP BY 1 ORDER BY v DESC, 1", 3,
-                tool="segment_metrics")
+                **seg("category", "revenue", "first", y))
     for s in STATES[:2]:
         ranking("ranking", f"Top 3 product categories by revenue among customers in {s}?",
                 f"SELECT {CAT}, SUM(oi.price + oi.freight_value) AS v FROM {ITEMS} JOIN customers "
                 f"c USING (customer_id) WHERE {ACTIVE} AND c.customer_state = '{s}' GROUP BY 1 "
-                "ORDER BY v DESC, 1", 3, tool="segment_metrics")
+                "ORDER BY v DESC, 1", 3)
     ranking("ranking", "Which 3 seller states have the most sellers?",
             "SELECT seller_state, COUNT(*) AS v FROM sellers GROUP BY 1 ORDER BY v DESC, 1", 3)
     ranking("ranking", "Rank payment types by number of orders that used them, highest first.",
