@@ -44,6 +44,12 @@ on:
         description: "Judge also grades this many rule-scored answers, to measure agreement"
         default: "20"
 
+# With an explicit `shell: bash`, GitHub runs steps with -o pipefail, so `cmd | tee` fails when
+# cmd fails (the default shell would report success).
+defaults:
+  run:
+    shell: bash
+
 jobs:
   eval:
     runs-on: ubuntu-latest
@@ -74,6 +80,8 @@ jobs:
           need() { if [ -z "${!1}" ]; then
             echo "::error::Repository secret $1 is not set (Settings -> Secrets and variables -> Actions)"; exit 1; fi; }
           need "$([ "$PROVIDER" = openai ] && echo OPENAI_API_KEY || echo ANTHROPIC_API_KEY)"
+          case "$OPENAI_API_KEY$ANTHROPIC_API_KEY" in *=*|*" "*|*\"*)
+            echo "::error::A key secret contains '=', a space or a quote: paste only the key itself (sk-...), not NAME=value"; exit 1;; esac
           if [ "$ACTION" = eval ]; then
             jp="$JUDGE_PROVIDER"; [ "$jp" = same ] && jp="$PROVIDER"
             [ "$jp" = openai ] && need OPENAI_API_KEY
