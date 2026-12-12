@@ -1,0 +1,43 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+      - run: pip install -e ".[dev]"
+      - run: make lint
+      - run: make test
+      - run: make data ORDERS=20000
+      - run: make smoke
+
+  # Windows check: runs the Makefile's commands directly (no make), and confirms the
+  # .venv\Scripts\retail-mcp.exe entry point that .mcp.json points to exists.
+  test-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m venv .venv
+      - run: .venv\Scripts\python -m pip install -e ".[dev]"
+      - run: .venv\Scripts\ruff check src tests scripts/smoke_test.py scripts/load_warehouse.py
+      - run: .venv\Scripts\pytest -q
+      - run: .venv\Scripts\python scripts/generate_sample_data.py --orders 20000 --out data/raw
+      - run: .venv\Scripts\python scripts/load_warehouse.py --raw data/raw --db data/warehouse.duckdb
+      - run: .venv\Scripts\python scripts/smoke_test.py
+      - run: if (-not (Test-Path .venv\Scripts\retail-mcp.exe)) { exit 1 }

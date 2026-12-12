@@ -1,0 +1,27 @@
+.PHONY: setup data warehouse test smoke lint serve all
+
+ORDERS ?= 50000
+
+setup:
+	pip install -e ".[dev]"
+
+data:
+	python scripts/generate_sample_data.py --orders $(ORDERS) --out data/raw
+	$(MAKE) warehouse
+
+warehouse:
+	python scripts/load_warehouse.py --raw data/raw --db data/warehouse.duckdb
+
+test:
+	pytest -q
+
+smoke:
+	python scripts/smoke_test.py
+
+lint:
+	ruff check src tests scripts/smoke_test.py scripts/load_warehouse.py
+
+serve:
+	retail-mcp
+
+all: setup data test smoke

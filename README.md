@@ -1,0 +1,119 @@
+# retail-analytics-mcp
+
+A **guarded MCP server** that gives AI agents (Claude Code, Cursor, Claude Desktop, or your
+own agent) safe, measurable access to a retail data warehouse.
+
+Agents are good at writing SQL and bad at knowing when not to. Connected straight to a
+warehouse, they can pull raw PII, launch runaway queries, loop for dozens of tool calls, or
+follow instructions planted inside customer text. This server sits between the agent and the
+data and enforces the rules, while still giving the agent first-class analysis tools.
+
+> Status: **v0.1, core server**. Evals, red teaming, tracing and deployment are on the
+> [roadmap](#roadmap).
+
+## Architecture
+
+```mermaid
+flowchart LR
+    A["MCP client<br/>(Claude Code, Cursor, agent)"] -->|stdio / HTTP| S["retail-analytics MCP server"]
+    subgraph S2 [Guardrails]
+      direction TB
+      B["Step budget<br/>(per session)"] --> V["SQL validator<br/>(sqlglot AST)"]
+      V --> RO["Read-only DuckDB<br/>+ no external access<br/>+ timeout"]
+      RO --> C["Row cap + PII hashing"]
+    end
+    S --> B
+    C --> W[("Warehouse<br/>Olist schema")]
+```
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `list_tables` | Tables with descriptions and row counts |
+| `describe_table` | Columns, types, PII flags, 3 sample rows |
+| `run_query` | One read-only SELECT, validated, capped and masked |
+| `order_funnel` | Purchased → approved → shipped → delivered → reviewed, with step conversion |
+| `cohort_retention` | Monthly first-purchase cohorts, repeat rate for months 1..N |
+| `segment_metrics` | Rank `customer_state` / `seller_state` / `category` / `payment_type` by revenue, orders, customers, AOV, review score or late-delivery rate |
+
+The analysis tools are server-authored SQL with whitelisted parameters, so agents don't have to
+hand-write funnel or cohort logic, which is where most text-to-SQL errors happen.
+
+## Guardrails (defense in depth)
+
+| Layer | Guardrail | Agent sees |
+|---|---|---|
+| 1 | **Step budget**: max tool calls per session (default 25) | "Budget exhausted, summarize what you have" |
+| 2 | **SQL validator**: single SELECT only; blocks DDL/DML, `COPY`, `ATTACH`, `PRAGMA`, `SET`, file/network table functions, schema-qualified and unknown tables | A specific, fixable error message |
+| 3 | **Read-only connection**: DuckDB `read_only=True`, `enable_external_access=false`, config locked | Nothing; the backstop if layer 2 misses |
+| 4 | **Timeout**: queries interrupted after 10 s | "Add filters or aggregate first" |
+| 5 | **Row cap**: max 200 rows, with a `truncated` flag | Capped result |
+| 6 | **PII hashing**: customer IDs, zip prefixes and lat/lng returned as stable hashes (joins and `COUNT DISTINCT` still work) | `masked_columns` list |
+
+Guardrail violations come back as structured errors (`error`, `error_type`) instead of
+exceptions, so the agent can correct itself. All limits are configurable via `RETAIL_MCP_*`
+environment variables (see `src/retail_mcp/config.py`).
+
+## Quickstart
+
+```bash
+make setup   # pip install -e ".[dev]"
+make data    # generate Olist-schema sample data (50K orders) and load DuckDB
+make test    # pytest
+make smoke   # start the server over stdio and call every tool through a real MCP client
+```
+
+Use the real dataset instead: download [Olist from Kaggle](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce)
+into `data/raw/` and run `make warehouse`. The schema is identical.
+
+### Connect to Claude Code
+
+The repo ships a project-scoped `.mcp.json` that launches `.venv\Scripts\retail-mcp.exe`
+(Windows), so it works without activating the venv. Open Claude Code in the repo root and
+approve the `retail-analytics` server when prompted.
+
+On macOS/Linux the venv layout differs; change `command` in `.mcp.json` to
+`.venv/bin/retail-mcp`, or register it for yourself only:
+
+```bash
+claude mcp add --scope local retail-analytics -- .venv/bin/retail-mcp
+```
+
+Then ask: *"Which product categories have the worst late-delivery rate, and how does that
+relate to review scores?"*
+
+## Project layout
+
+```
+src/retail_mcp/
+  server.py              MCP server + tool registration + guard wrapper
+  warehouse.py           read-only connection, timeout, capped/masked queries
+  config.py              all limits, env-configurable
+  guardrails/
+    sql_validator.py     AST-based SQL policy
+    limits.py            step budget, PII masking
+  tools/
+    schema.py            list_tables, describe_table
+    analysis.py          funnel, cohort retention, segment metrics
+scripts/                 sample-data generator, warehouse loader, MCP smoke test
+tests/                   guardrail + tool + end-to-end MCP tests
+evals/                   golden question set (growing toward 300)
+```
+
+## Roadmap
+
+- [x] **v0.1, core:** MCP server, analysis tools, 6 guardrail layers, tests, CI
+- [ ] **Evals:** ~300 golden questions, execution accuracy, LLM-as-judge validated against
+      human labels (Cohen's κ), version comparisons with confidence intervals, run in CI
+- [ ] **Injection defense:** treat review text as untrusted; detect/neutralize instructions in data
+- [ ] **Red teaming:** promptfoo / garak attack suite, before/after blocked-attack rate
+- [ ] **Observability:** Langfuse traces, p95 latency and cost per 1K queries
+- [ ] **Production:** FastAPI admin API, Docker, Cloud Run deploy, live demo
+- [ ] **Chart tool:** Vega-Lite specs from analysis results
+
+## Data
+
+Olist Brazilian E-Commerce schema (orders, items, payments, reviews, customers, sellers,
+products). The bundled generator writes synthetic data with the exact same files and columns,
+so everything runs offline with no credentials.

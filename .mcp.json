@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "retail-analytics": {
+      "command": ".venv\\Scripts\\retail-mcp.exe",
+      "env": { "RETAIL_MCP_STEP_BUDGET": "25", "RETAIL_MCP_MAX_ROWS": "200" }
+    }
+  }
+}

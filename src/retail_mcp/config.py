@@ -1,0 +1,45 @@
+"""Runtime settings. Every guardrail limit is configurable through an environment variable."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _int(name: str, default: int) -> int:
+    return int(os.getenv(name, default))
+
+
+def _float(name: str, default: float) -> float:
+    return float(os.getenv(name, default))
+
+
+@dataclass(frozen=True)
+class Settings:
+    db_path: Path = field(
+        default_factory=lambda: Path(os.getenv("RETAIL_MCP_DB", ROOT / "data" / "warehouse.duckdb"))
+    )
+    # Max rows a tool may return to the agent. Larger results are truncated and flagged.
+    max_rows: int = field(default_factory=lambda: _int("RETAIL_MCP_MAX_ROWS", 200))
+    # Wall-clock limit for a single query; the query is interrupted past this.
+    query_timeout_s: float = field(default_factory=lambda: _float("RETAIL_MCP_TIMEOUT_S", 10.0))
+    # Max tool calls per server session (stops runaway agent loops).
+    step_budget: int = field(default_factory=lambda: _int("RETAIL_MCP_STEP_BUDGET", 25))
+    # Columns that never leave the server in raw form.
+    pii_columns: frozenset[str] = frozenset(
+        {
+            "customer_unique_id",
+            "customer_zip_code_prefix",
+            "seller_zip_code_prefix",
+            "geolocation_zip_code_prefix",
+            "geolocation_lat",
+            "geolocation_lng",
+        }
+    )
+
+
+def get_settings() -> Settings:
+    return Settings()
