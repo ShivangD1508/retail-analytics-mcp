@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 import statistics
 import time
 from collections import defaultdict
@@ -36,13 +37,37 @@ GOLDEN = ROOT / "evals" / "golden_questions.jsonl"
 # --------------------------------------------------------------------------- dataset
 
 def load_questions(path: Path = GOLDEN, ids: list[str] | None = None,
-                   categories: list[str] | None = None, limit: int | None = None) -> list[dict]:
+                   categories: list[str] | None = None, limit: int | None = None,
+                   sample: int | None = None, seed: int = 0) -> list[dict]:
+    """Golden questions, filtered. `limit` keeps the first N (the file is ordered by category,
+    so that is mostly one category); `sample` picks N spread across categories instead."""
     qs = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
     if ids:
         qs = [q for q in qs if q["id"] in ids]
     if categories:
         qs = [q for q in qs if any(q["category"].startswith(c) for c in categories)]
+    if sample:
+        qs = stratified_sample(qs, sample, seed)
     return qs[:limit] if limit else qs
+
+
+def stratified_sample(questions: list[dict], n: int, seed: int = 0) -> list[dict]:
+    """N questions covering as many categories as possible: shuffle each category (seeded, so
+    the same N and seed give the same questions and runs stay comparable), then take one per
+    category in turn. Returned in file order."""
+    rng = random.Random(seed)
+    groups: dict[str, list[dict]] = defaultdict(list)
+    for q in questions:
+        groups[q["category"]].append(q)
+    for g in groups.values():
+        rng.shuffle(g)
+    picked: list[dict] = []
+    while len(picked) < min(n, len(questions)):
+        for cat in sorted(groups):
+            if groups[cat] and len(picked) < n:
+                picked.append(groups[cat].pop())
+    order = {q["id"]: i for i, q in enumerate(questions)}
+    return sorted(picked, key=lambda q: order[q["id"]])
 
 
 # --------------------------------------------------------------------------- tool session

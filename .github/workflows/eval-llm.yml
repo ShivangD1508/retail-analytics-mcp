@@ -21,7 +21,7 @@ on:
         description: "Model id (anthropic default: claude-opus-5-5; required for openai)"
         default: ""
       limit:
-        description: "Number of questions (empty = all 297)"
+        description: "Number of questions, sampled across all categories (empty = all 297)"
         default: "20"
       effort:
         description: "anthropic: low|medium|high|xhigh|max (default medium). openai: empty, or minimal|low|medium|high for reasoning models only"
@@ -104,14 +104,14 @@ jobs:
       - name: Run eval
         if: inputs.action == 'eval'
         run: |
-          args=(--model "${MODEL:-}" ${LIMIT:+--limit "$LIMIT"} --out evals/runs/run.json)
+          args=(--model "${MODEL:-}" ${LIMIT:+--sample "$LIMIT"} --out evals/runs/run.json)
           if [ "$PROVIDER" = openai ]; then
             [ -n "$MODEL" ] || { echo "::error::model is required for openai (run list-models first)"; exit 1; }
             args+=(--agent openai ${EFFORT:+--reasoning-effort "$EFFORT"}
                    ${PRICE_IN:+--price-in "$PRICE_IN"} ${PRICE_OUT:+--price-out "$PRICE_OUT"})
           else
             args=(--agent claude --model "${MODEL:-claude-opus-5-5}" --effort "${EFFORT:-medium}"
-                  ${LIMIT:+--limit "$LIMIT"} --out evals/runs/run.json)
+                  ${LIMIT:+--sample "$LIMIT"} --out evals/runs/run.json)
           fi
           retail-eval run "${args[@]}" | tee report.txt
 

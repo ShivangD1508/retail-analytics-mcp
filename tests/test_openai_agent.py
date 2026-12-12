@@ -176,3 +176,27 @@ def test_cli_requires_an_openai_model(capsys, tmp_path):
         else:
             raise AssertionError("expected an argparse error")
     assert "needs --model" in capsys.readouterr().err
+
+
+class LoopBoundClient(FakeClient):
+    """Like the real SDK clients: keeps its connections tied to the first event loop."""
+
+    async def _create(self, **request):
+        loop = asyncio.get_running_loop()
+        self.loop = getattr(self, "loop", loop)
+        if self.loop is not loop:
+            raise RuntimeError("Event loop is closed")
+        return await super()._create(**request)
+
+
+def test_cli_runs_all_questions_in_one_event_loop(monkeypatch, tmp_path, settings):
+    from retail_evals import cli
+
+    client = LoopBoundClient(*[submit(None, refused=True, txt="no")] * 3)
+    monkeypatch.setattr(cli, "OpenAIAgent",
+                        lambda *a, **k: OpenAIAgent("m", client=client, max_turns=2))
+    out = tmp_path / "run.json"
+    assert main(["run", "--agent", "openai", "--model", "m", "--sample", "3",
+                 "--db", str(settings.db_path), "--out", str(out)]) == 0
+    run_data = json.loads(out.read_text())
+    assert [r["error"] for r in run_data["results"]] == [None, None, None]

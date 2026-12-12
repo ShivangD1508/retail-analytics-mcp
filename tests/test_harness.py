@@ -39,3 +39,15 @@ def test_stdio_transport(settings):
     q = load_questions(limit=1)
     [r] = asyncio.run(run_eval(q, SqlOracle(), settings, transport="stdio", progress=False))
     assert r.passed, r.reason
+
+
+def test_sample_spreads_across_categories_and_is_repeatable():
+    all_q = load_questions()
+    cats = {q["category"] for q in all_q}
+    s = load_questions(sample=20)
+    assert len(s) == 20 and len({q["id"] for q in s}) == 20
+    assert {q["category"] for q in s} == cats  # 16 categories: all covered by 20
+    assert [q["id"] for q in s] == [q["id"] for q in load_questions(sample=20)]
+    assert [q["id"] for q in s] != [q["id"] for q in load_questions(sample=20, seed=1)]
+    assert load_questions(limit=20)[0]["category"] == load_questions(limit=20)[-1]["category"]
+    assert len(load_questions(sample=5000)) == len(all_q)

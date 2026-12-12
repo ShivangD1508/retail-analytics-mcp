@@ -91,7 +91,7 @@ and runs a manual tool-use loop (`src/retail_evals/claude_agent.py`).
 ```bash
 pip install -e ".[eval]"            # the anthropic SDK
 ant auth login                      # or set ANTHROPIC_API_KEY
-retail-eval run --agent claude --limit 20                       # Claude Opus 5.5, effort medium
+retail-eval run --agent claude --sample 20                      # Claude Opus 5.5, effort medium
 retail-eval run --agent claude --model claude-sonnet-5-5 --effort low --category segment
 make eval-claude LIMIT=50 MODEL=claude-haiku-5-5
 ```
@@ -107,7 +107,7 @@ server-side refusal fallback (`fallbacks: "default"`) on models that support it,
 `tool_choice` (Opus 5.5 rejects it: the prompt asks for `submit_answer`, `strict: true` keeps
 its arguments valid, and the loop nudges once if a turn ends without it).
 
-Every run costs money. Start with `--limit 20` and read the cost line before a full run.
+Every run costs money. Start with `--sample 20` (20 questions spread across all categories; `--limit` takes the first N, which are mostly one category) and read the cost line before a full run.
 
 ### LLM judge and Cohen's κ
 
@@ -153,7 +153,7 @@ blind spots).
 ```bash
 pip install -e ".[dev,eval]"
 export OPENAI_API_KEY=...        # PowerShell: $env:OPENAI_API_KEY="..."; never commit it
-retail-eval run --agent openai --model <model-id> --limit 20 \
+retail-eval run --agent openai --model <model-id> --sample 20 \
   --price-in <usd-per-1M-input> --price-out <usd-per-1M-output>
 retail-eval judge evals/runs/<claude-run>.json --provider openai --model <model-id> \
   --price-in ... --price-out ...
@@ -172,7 +172,7 @@ retail-eval compare evals/runs/<claude-run>.json evals/runs/<openai-run>.json
   then action `eval` with that model and its prices. A judge from the other provider needs
   that provider's secret too.
 - Budget tip: use a dedicated API key for this project and set a monthly limit in the
-  provider's console; start with `--limit 20`.
+  provider's console; start with `--sample 20`.
 
 ### Comparing runs
 
