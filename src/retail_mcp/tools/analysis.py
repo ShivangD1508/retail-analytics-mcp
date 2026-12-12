@@ -28,11 +28,14 @@ _DIMENSION_SQL = {
     "payment_type": "pay.payment_type",
 }
 
+# Metrics are computed over one row per (segment, order), so an order with several items counts
+# once, not once per item. `so.revenue` is the order's revenue within that segment (for category
+# and seller_state, only the items in that segment).
 _METRIC_SQL = {
-    "revenue": "ROUND(SUM(oi.price + oi.freight_value), 2)",
-    "orders": "COUNT(DISTINCT o.order_id)",
+    "revenue": "ROUND(SUM(so.revenue), 2)",
+    "orders": "COUNT(DISTINCT so.order_id)",
     "customers": "COUNT(DISTINCT c.customer_unique_id)",
-    "aov": "ROUND(SUM(oi.price + oi.freight_value) / NULLIF(COUNT(DISTINCT o.order_id), 0), 2)",
+    "aov": "ROUND(SUM(so.revenue) / NULLIF(COUNT(DISTINCT so.order_id), 0), 2)",
     "avg_review_score": "ROUND(AVG(r.review_score), 3)",
     "late_delivery_rate": (
         "ROUND(AVG(CASE WHEN o.order_delivered_customer_date > o.order_estimated_delivery_date "
@@ -150,21 +153,33 @@ def segment_metrics(
     where, params = _date_filter(start, end)
     df = wh.trusted(
         f"""
-        SELECT {_DIMENSION_SQL[dimension]} AS segment, {_METRIC_SQL[metric]} AS value,
-               COUNT(DISTINCT o.order_id) AS orders
-        FROM orders o
+        WITH seg_orders AS (
+            SELECT {_DIMENSION_SQL[dimension]} AS segment, o.order_id,
+                   SUM(oi.price + oi.freight_value) AS revenue
+            FROM orders o
+            JOIN customers c USING (customer_id)
+            LEFT JOIN order_items oi USING (order_id)
+            LEFT JOIN products p USING (product_id)
+            LEFT JOIN category_translation t USING (product_category_name)
+            LEFT JOIN sellers s USING (seller_id)
+            -- an order's payment type = its main payment method (largest payment), so each
+            -- order has exactly one and results are deterministic
+            LEFT JOIN (SELECT order_id,
+                              FIRST(payment_type ORDER BY payment_value DESC, payment_type)
+                                  AS payment_type
+                       FROM payments GROUP BY 1) pay USING (order_id)
+            WHERE o.order_status NOT IN ('canceled', 'unavailable') AND {where}
+            GROUP BY 1, 2
+        )
+        SELECT so.segment, {_METRIC_SQL[metric]} AS value,
+               COUNT(DISTINCT so.order_id) AS orders
+        FROM seg_orders so
+        JOIN orders o USING (order_id)
         JOIN customers c USING (customer_id)
-        LEFT JOIN order_items oi USING (order_id)
-        LEFT JOIN products p USING (product_id)
-        LEFT JOIN category_translation t USING (product_category_name)
-        LEFT JOIN sellers s USING (seller_id)
-        LEFT JOIN (SELECT order_id, ANY_VALUE(payment_type) AS payment_type
-                   FROM payments GROUP BY 1) pay USING (order_id)
         LEFT JOIN (SELECT order_id, AVG(review_score) AS review_score
                    FROM reviews GROUP BY 1) r USING (order_id)
-        WHERE o.order_status NOT IN ('canceled', 'unavailable') AND {where}
         GROUP BY 1
-        ORDER BY value DESC NULLS LAST
+        ORDER BY value DESC NULLS LAST, 1
         LIMIT {top_n}
         """,
         params,
@@ -174,5 +189,6 @@ def segment_metrics(
         "metric": metric,
         "columns": list(df.columns),
         "rows": _jsonable(df),
-        "note": "revenue = item price + freight; canceled/unavailable orders excluded",
+        "note": ("revenue = item price + freight; canceled/unavailable orders excluded; "
+                 "each order counted once per segment; payment_type = main payment method"),
     }
