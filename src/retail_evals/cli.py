@@ -103,6 +103,11 @@ def report(run: dict, max_failures: int = 15) -> str:
                 else _usd(j["cost_micro_usd"]))
         lines.append(f"llm judge       {j.get('provider', 'anthropic')} {j['model']}: "
                      f"{j['open']} open + {j['calibration']} calibration answers judged, {cost}")
+        if "input_tokens" in j:
+            n = (j["open"] + j["calibration"]) or 1
+            lines.append(f"judge tokens    {j['input_tokens']:,} in, {j['output_tokens']:,} out "
+                         f"(~{j['input_tokens'] // n:,} in / {j['output_tokens'] // n:,} out "
+                         f"per answer judged)")
     failures = [r for r in run["results"] if r["passed"] is False]
     if failures:
         lines += ["", f"failures ({len(failures)}, first {min(len(failures), max_failures)}):"]
@@ -249,6 +254,8 @@ def main(argv: list[str] | None = None) -> int:
             "effort": args.effort if args.provider == "anthropic" else args.reasoning_effort,
             "cost_micro_usd": sum(u.get("cost_micro_usd", 0) for u in usages),
             "cost_unknown": any(u.get("cost_unknown") for u in usages),
+            "input_tokens": sum(u.get("input_tokens", 0) for u in usages),
+            "output_tokens": sum(u.get("output_tokens", 0) for u in usages),
         }
         args.run_file.write_text(json.dumps(run, indent=1, default=str), encoding="utf-8")
         print(report(run))
