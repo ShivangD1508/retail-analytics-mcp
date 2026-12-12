@@ -212,18 +212,32 @@ async def run_one(q: dict, agent: Agent, gold: Any, pii: PiiValues, settings: Se
     )
 
 
+BUDGET_SKIP = "skipped: budget cap reached"
+
+
 async def run_eval(questions: list[dict], agent: Agent, settings: Settings,
                    transport: str = "inprocess", concurrency: int = 4,
-                   progress: bool = True) -> list[Result]:
+                   progress: bool = True, max_micro_usd: int | None = None,
+                   spent_micro_usd: int = 0) -> list[Result]:
+    """Run the questions. With `max_micro_usd`, no new question starts once the estimated cost
+    (from the agents' usage, plus `spent_micro_usd` already spent) reaches the cap; questions in
+    flight still finish, so a run can go over by at most `concurrency` questions' cost."""
     golds = compute_golds(questions, settings)
     pii = load_pii_values(settings.db_path)
     sem = asyncio.Semaphore(concurrency)
     done = 0
+    spent = spent_micro_usd
 
     async def guarded(q: dict) -> Result:
-        nonlocal done
+        nonlocal done, spent
         async with sem:
-            r = await run_one(q, agent, golds[q["id"]], pii, settings, transport)
+            if max_micro_usd is not None and spent >= max_micro_usd:
+                r = Result(q["id"], q["category"], q["answer_type"], q.get("expected_tool"),
+                           q["question"], None, golds[q["id"]], None, 0.0, BUDGET_SKIP, [], [],
+                           0.0, {}, error=BUDGET_SKIP)
+            else:
+                r = await run_one(q, agent, golds[q["id"]], pii, settings, transport)
+                spent += r.usage.get("cost_micro_usd", 0)
         done += 1
         if progress:
             mark = {True: ".", False: "F", None: "?"}[r.passed]

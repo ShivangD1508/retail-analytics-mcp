@@ -30,7 +30,7 @@ from retail_mcp.config import Settings
 from .agents import AGENTS
 from .claude_agent import DEFAULT_MODEL, ClaudeAgent
 from .compare import compare, format_comparison
-from .harness import ROOT, Result, load_questions, run_eval, save_run, summarize
+from .harness import BUDGET_SKIP, ROOT, Result, load_questions, run_eval, save_run, summarize
 from .judge import Judge, judge_run
 from .labels import agreement, format_agreement, label_run, load_labels
 from .openai_agent import OpenAIAgent, OpenAIJudge, Pricing
@@ -118,14 +118,17 @@ def report(run: dict, max_failures: int = 15) -> str:
 
 
 async def _run_llm(questions: list[dict], agent, settings: Settings, transport: str,
-                   concurrency: int) -> list[Result]:
+                   concurrency: int, cap: int | None = None) -> list[Result]:
     """One question first, so a missing key or wrong model fails once, not 297 times; then
     the rest. Both inside one event loop: the SDK clients keep connections tied to the loop
     they were made in, and a second asyncio.run() would break them ("Event loop is closed")."""
     [first] = await run_eval(questions[:1], agent, settings, transport, progress=False)
     if first.error:
         return [first]
-    return [first, *await run_eval(questions[1:], agent, settings, transport, concurrency)]
+    rest = await run_eval(questions[1:], agent, settings, transport, concurrency,
+                          max_micro_usd=cap,
+                          spent_micro_usd=first.usage.get("cost_micro_usd", 0))
+    return [first, *rest]
 
 
 def _usd(micro: int) -> str:
@@ -160,6 +163,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--sample", type=int,
                    help="N questions spread across all categories (fair for small LLM runs)")
     r.add_argument("--seed", type=int, default=0, help="--sample: which N (same seed = same N)")
+    r.add_argument("--max-usd", type=float,
+                   help="LLM agents: stop starting questions once the estimated cost reaches "
+                        "this (needs known prices); the rest are reported as skipped")
     r.add_argument("--transport", choices=["inprocess", "stdio"], default="inprocess")
     r.add_argument("--concurrency", type=int, default=4)
     r.add_argument("--out", type=Path, help="run file (default: evals/runs/<agent>-<time>.json)")
@@ -276,9 +282,14 @@ def main(argv: list[str] | None = None) -> int:
         agent = AGENTS[args.agent]()
     questions = load_questions(ids=args.ids, categories=args.category, limit=args.limit,
                                sample=args.sample, seed=args.seed)
+    cap = None
+    if args.max_usd is not None:
+        if args.agent == "openai" and not agent.pricing.known:
+            ap.error("--max-usd needs --price-in and --price-out, to know what is being spent")
+        cap = round(args.max_usd * 1e6)
     if args.agent in LLM_AGENTS and questions:
         results = asyncio.run(_run_llm(questions, agent, settings, args.transport,
-                                       args.concurrency))
+                                       args.concurrency, cap))
         if results[0].error and len(results) == 1:
             print(f"Aborting: the first question failed with {results[0].error}")
             hint = _auth_hint(results[0].error, provider)
@@ -299,6 +310,9 @@ def main(argv: list[str] | None = None) -> int:
                  "reasoning_effort": args.reasoning_effort, "max_turns": args.max_turns}
     run = save_run(out, agent, results, settings, meta)
     print(report(run))
+    skipped = sum(r.error == BUDGET_SKIP for r in results)
+    if skipped:
+        print(f"\nBUDGET: --max-usd {args.max_usd} reached; {skipped} questions were not run")
     print(f"\nsaved {out}")
     acc = run["summary"]["overall"]["accuracy"]
     if args.min_accuracy is not None and (acc is None or acc < args.min_accuracy):
