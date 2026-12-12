@@ -143,6 +143,60 @@ Caveats: the judge defaults to the same model family as the agent and may favour
 its own, which is one more reason to check it against your labels; and calibration items come
 with an exact reference answer, so they are easier to judge than open ones.
 
+### Comparing runs
+
+Every change (a different model or effort, a prompt edit, a tool fix) should be judged by
+whether it moves accuracy on the same questions, not by eyeballing two percentages.
+`retail-eval compare` treats run A as the baseline and run B as the candidate:
+
+```bash
+# model A vs model B, or effort low vs high
+retail-eval run --agent claude --model claude-sonnet-5-5 --out evals/runs/sonnet.json
+retail-eval run --agent claude --model claude-opus-5-5 --out evals/runs/opus.json
+retail-eval compare evals/runs/sonnet.json evals/runs/opus.json --out evals/runs/sonnet-vs-opus.md
+
+# before/after a prompt or tool change: keep the old run file, rerun, compare
+retail-eval compare evals/runs/before.json evals/runs/after.json --fail-if-worse
+```
+
+How to read it:
+
+- **Paired.** Only questions scored in both runs are compared (open answers count once judged).
+  Questions both runs got right, or both got wrong, cancel out, which makes the test far more
+  sensitive than comparing two overall accuracies.
+- **Bootstrap 95% CI on B - A.** Questions are resampled with replacement 2,000 times and the
+  difference is recomputed each time; the middle 95% is the interval.
+- **McNemar's exact test.** Of the questions where the runs disagree, is the split between
+  "only B right" and "only A right" more lopsided than a coin flip would give?
+- **Verdict.** "B is better" or "B is worse" only when the CI excludes 0; otherwise "no clear
+  difference", however different the two percentages look.
+- **Breakdowns and flips.** The same difference per answer type and category, plus every
+  question that was fixed or broke, with both runs' scoring reasons; and guardrails, tool
+  selection, tool and API calls, cost and latency side by side.
+- **`--fail-if-worse`** exits 1 when B is significantly worse (CI entirely below 0), so it
+  can gate a pull request.
+
+Worked example: the tool oracle before and after the `segment_metrics` fix (per-item
+weighting of late rate and review score, see `git log`):
+
+```text
+**B is better: +3.9% (95% CI excludes 0)**
+
+| | A | B | B - A |
+|---|---|---|---|
+| accuracy (282 questions) | 96.1% | 100.0% | +3.9%  (95% CI +1.8% to +6.4%) |
+| questions only this run got right | 0 | 11 | McNemar p = 0.001 |
+| API calls / question | n/a | n/a | |
+
+## Questions that changed (11)
+- **fixed** q079 [segment] What is the late-delivery rate for customers in Rio de Janeiro?
+...  (10 more, all segment questions)
+```
+
+The `segment` category went from 87.6% to 100%. Note
+that the per-group intervals for small groups (label, 22 questions: +0.0% to +22.7%) touch 0
+even though the overall result is clear: small slices need bigger changes to show.
+
 ## Progress
 
 - [x] Golden dataset
@@ -150,5 +204,5 @@ with an exact reference answer, so they are easier to judge than open ones.
 - [x] Harness + oracle agents (in CI)
 - [x] Claude agent through the MCP tools: execution accuracy, tool selection, cost, latency
 - [x] LLM-as-judge for open answers, validated against human labels (Cohen's κ)
-- [ ] Version comparison with bootstrap confidence intervals
+- [x] Version comparison with bootstrap confidence intervals
 

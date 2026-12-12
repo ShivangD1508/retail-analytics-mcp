@@ -9,6 +9,7 @@
                                                      sample of rule-scored ones, to calibrate)
   retail-eval label evals/runs/<file>.json           label answers yourself, blind
   retail-eval kappa evals/runs/<file>.json           agreement: judge vs rules vs you
+  retail-eval compare A.json B.json --out report.md  did B beat A, or is it chance?
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from retail_mcp.config import Settings
 
 from .agents import AGENTS
 from .claude_agent import DEFAULT_MODEL, ClaudeAgent
+from .compare import compare, format_comparison
 from .harness import ROOT, Result, load_questions, run_eval, save_run, summarize
 from .judge import Judge, judge_run
 from .labels import agreement, format_agreement, label_run, load_labels
@@ -123,6 +125,13 @@ def main(argv: list[str] | None = None) -> int:
     lb.add_argument("--labels", type=Path, default=DEFAULT_LABELS)
     lb.add_argument("--labeler", default="me")
 
+    cp = sub.add_parser("compare", help="compare two runs: B (candidate) against A (baseline)")
+    cp.add_argument("run_a", type=Path, help="baseline run file")
+    cp.add_argument("run_b", type=Path, help="candidate run file")
+    cp.add_argument("--out", type=Path, help="also write the report as markdown")
+    cp.add_argument("--fail-if-worse", action="store_true",
+                    help="exit 1 if B is significantly worse (95%% CI below 0), e.g. in CI")
+
     kp = sub.add_parser("kappa", help="agreement between judge, rule scorer and human labels")
     kp.add_argument("run_file", type=Path)
     kp.add_argument("--labels", type=Path, default=DEFAULT_LABELS)
@@ -131,6 +140,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "report":
         print(report(json.loads(args.run_file.read_text(encoding="utf-8")), args.failures))
         return 0
+    if args.cmd == "compare":
+        a, b = (json.loads(p.read_text(encoding="utf-8")) for p in (args.run_a, args.run_b))
+        c = compare(a, b)
+        text = format_comparison(c)
+        print(text)
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(text + "\n", encoding="utf-8")
+            print(f"\nsaved {args.out}")
+        hi = c["overall"].get("ci95", [None, None])[1]
+        return 1 if args.fail_if_worse and hi is not None and hi < 0 else 0
     if args.cmd in ("judge", "label", "kappa"):
         run = json.loads(args.run_file.read_text(encoding="utf-8"))
         if args.cmd == "label":
