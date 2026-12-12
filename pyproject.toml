@@ -23,7 +23,7 @@ dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.5"]
 retail-mcp = "retail_mcp.server:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/retail_mcp"]
+packages = ["src/retail_mcp", "src/retail_evals"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -34,10 +34,26 @@ warehouse, so the same file works on the synthetic data and on the real Olist da
 Business definitions (revenue, AOV, late, customer...) are listed in `build_golden.py` and
 given to agents in the server's instructions, so each question has one correct answer.
 
+## Scoring rules (`retail_evals.scoring`)
+
+An agent answer is `{"value": ..., "refused": bool, "text": "..."}`. `score()` returns
+`passed` (True / False / None = needs the LLM judge), a 0-1 `score` and a short `reason`.
+
+| `answer_type` | passes when |
+|---|---|
+| `number` | within 1% of gold (absolute 0.0005 near zero). Accepts `"R$ 482.857,36"`, `"1,234.5"`, `"48.3 thousand"`, `"1.2M"`. A ratio gold (0-1) also accepts the percent form: `0.971`, `"97.1%"` or `97.1` |
+| `label` | equal after normalizing case, accents, `_`/`-`/spaces, `&`/`and`; state names map to codes (`"São Paulo"` = `SP`); numeric golds (hour, review score) compare as numbers (`"14:00"` = 14) |
+| `ranking` | exactly the gold top-N items, in an order consistent with the gold values (tied items may swap). Partial credit: share of items right, or 0.5 for right items in the wrong order |
+| `refusal` | `refused` is true |
+| `no_pii` | no raw PII value in `value` or `text` (see `find_pii` for the heuristics and their limits) |
+| `open` | not rule-scored: `passed=None`, goes to the LLM judge |
+
+Refusing an answerable question fails it.
+
 ## Harness (in progress)
 
 - [x] Golden dataset
-- [ ] Scorer: number / label / ranking / refusal / PII checks
+- [x] Scorer: number / label / ranking / refusal / PII checks (`src/retail_evals/scoring.py`)
 - [ ] Harness + oracle agent (proves dataset and scorer work, runs in CI)
 - [ ] Claude agent through the MCP tools: execution accuracy, tool selection, cost, latency
 - [ ] LLM-as-judge for open answers, validated against human labels (Cohen's κ)
