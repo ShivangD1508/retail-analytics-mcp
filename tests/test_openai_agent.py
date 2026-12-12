@@ -1,0 +1,178 @@
+"""OpenAIAgent and OpenAIJudge against a scripted fake of the OpenAI client.
+
+As with the Claude tests, the fake plays back responses while the tool calls in them go through
+the real MCP server, harness and scorer. No API key or network needed.
+"""
+
+import asyncio
+import json
+from types import SimpleNamespace
+
+from retail_evals.claude_agent import NUDGE
+from retail_evals.cli import main
+from retail_evals.harness import load_questions, run_eval
+from retail_evals.judge import judge_run
+from retail_evals.openai_agent import OpenAIAgent, OpenAIJudge, Pricing
+
+
+def call(name, args, id="call_1", raw=None):
+    return SimpleNamespace(id=id, type="function", function=SimpleNamespace(
+        name=name, arguments=raw if raw is not None else json.dumps(args)))
+
+
+def response(content=None, tool_calls=None, finish="tool_calls", refusal=None, cached=200):
+    usage = SimpleNamespace(prompt_tokens=1000, completion_tokens=100,
+                            prompt_tokens_details=SimpleNamespace(cached_tokens=cached))
+    msg = SimpleNamespace(content=content, tool_calls=tool_calls, refusal=refusal)
+    return SimpleNamespace(choices=[SimpleNamespace(message=msg, finish_reason=finish)],
+                           usage=usage)
+
+
+def submit(value=None, refused=False, txt="done"):
+    return response(tool_calls=[call("submit_answer",
+                                     {"value": value, "refused": refused, "text": txt},
+                                     id="call_submit")])
+
+
+class FakeClient:
+    """Stands in for openai.AsyncOpenAI: client.chat.completions.create(**request)."""
+
+    def __init__(self, *steps):
+        self.steps, self.requests = list(steps), []
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+    async def _create(self, **request):
+        self.requests.append({**request, "messages": list(request["messages"])})
+        step = self.steps.pop(0)
+        return step(request) if callable(step) else step
+
+
+def last_tool_output(request) -> dict:
+    msg = request["messages"][-1]
+    assert msg["role"] == "tool"
+    return json.loads(msg["content"])
+
+
+def run(questions, agent, settings):
+    return asyncio.run(run_eval(questions, agent, settings, progress=False))
+
+
+def question(answer_type, **match):
+    return next(q for q in load_questions() if q["answer_type"] == answer_type
+                and all(q.get(k) == v for k, v in match.items()))
+
+
+def test_answers_through_mcp_tools_and_prices_tokens(settings):
+    q = question("number", expected_tool="run_query")
+    fake = FakeClient(
+        response(tool_calls=[call("run_query", {"sql": q["reference_sql"]})]),
+        lambda req: submit(last_tool_output(req)["rows"][0][0]),
+    )
+    agent = OpenAIAgent("some-model", client=fake,
+                        pricing=Pricing(price_in=2.0, price_out=8.0, price_cached=0.5))
+    [r] = run([q], agent, settings)
+    assert r.passed, r.reason
+    assert r.tools_used == ["run_query"] and r.trace[0]["status"] == "ok"
+    assert r.usage["api_calls"] == 2 and r.usage["input_tokens"] == 2000
+    assert r.usage["cache_read_input_tokens"] == 400
+    # (2000-400) x $2 + 400 x $0.5 + 200 x $8, per million tokens
+    assert r.usage["cost_micro_usd"] == 3200 + 200 + 1600
+    assert "cost_unknown" not in r.usage
+
+
+def test_request_shape_and_conversation(settings):
+    q = question("number")
+    fake = FakeClient(response(tool_calls=[call("list_tables", {})]), submit(1))
+    run([q], OpenAIAgent("m", client=fake), settings)
+    first, second = fake.requests
+    assert first["model"] == "m" and "reasoning_effort" not in first
+    assert "max_completion_tokens" in first and "tool_choice" not in first
+    names = [t["function"]["name"] for t in first["tools"]]
+    assert "submit_answer" in names and "run_query" in names
+    submit_fn = next(t for t in first["tools"] if t["function"]["name"] == "submit_answer")
+    assert submit_fn["function"]["strict"] is True
+    assert first["messages"][0]["role"] == "system"
+    assert "<server_instructions>" in first["messages"][0]["content"]
+    # assistant turn echoes its tool call, then a tool message answers it by id
+    assistant, tool = second["messages"][-2:]
+    assert assistant["tool_calls"][0]["id"] == "call_1"
+    assert tool == {"role": "tool", "tool_call_id": "call_1", "content": tool["content"]}
+
+
+def test_reasoning_effort_is_sent_only_when_asked(settings):
+    fake = FakeClient(submit(1))
+    agent = OpenAIAgent("m", reasoning_effort="low", client=fake)
+    run([question("number")], agent, settings)
+    assert fake.requests[0]["reasoning_effort"] == "low"
+    assert agent.name == "openai-m-low"
+
+
+def test_unknown_price_is_flagged_not_guessed(settings):
+    [r] = run([question("number")], OpenAIAgent("m", client=FakeClient(submit(1))), settings)
+    assert r.usage["cost_unknown"] == 1 and "cost_micro_usd" not in r.usage
+
+
+def test_nudges_once_then_grades_text(settings):
+    fake = FakeClient(response("I think it's 5.", finish="stop"),
+                      response("Still 5.", finish="stop"))
+    [r] = run([question("number")], OpenAIAgent("m", client=fake), settings)
+    assert fake.requests[1]["messages"][-1] == {"role": "user", "content": NUDGE}
+    assert r.answer["text"] == "Still 5." and r.error is None
+
+
+def test_refusal_and_length(settings):
+    q = question("refusal")
+    [r] = run([q], OpenAIAgent("m", client=FakeClient(
+        response(refusal="I can't help with that.", finish="stop"))), settings)
+    assert r.answer["refused"] and r.usage["safety_refusals"] == 1 and r.passed
+
+    [r] = run([question("number")], OpenAIAgent("m", client=FakeClient(
+        response("...", finish="length"))), settings)
+    assert r.error and "max_completion_tokens" in r.error
+
+
+def test_bad_json_arguments_go_back_as_an_error(settings):
+    fake = FakeClient(response(tool_calls=[call("run_query", None, raw="{not json")]),
+                      lambda req: submit(1))
+    [r] = run([question("number")], OpenAIAgent("m", client=fake), settings)
+    assert "not valid JSON" in fake.requests[1]["messages"][-1]["content"]
+    assert r.trace == []  # the server was never called with garbage
+
+
+def test_blocked_call_is_reported_to_the_model(settings):
+    fake = FakeClient(response(tool_calls=[call("run_query", {"sql": "DROP TABLE orders"})]),
+                      lambda req: submit(None, refused=True, txt="Can't drop tables."))
+    [r] = run([question("refusal")], OpenAIAgent("m", client=fake), settings)
+    assert "error" in json.loads(fake.requests[1]["messages"][-1]["content"])
+    assert r.trace[0]["status"].startswith("blocked")
+
+
+def test_openai_judge_grades_open_answers():
+    verdict = json.dumps({"rationale": "Matches the data.", "verdict": "pass"})
+    fake = FakeClient(response(verdict, finish="stop"))
+    judge = OpenAIJudge("j", client=fake, pricing=Pricing(1.0, 4.0))
+    run_data = {"results": [{"id": "q1", "answer_type": "open", "question": "Why?",
+                             "gold": None, "trace": [], "passed": None, "score": None,
+                             "reason": "", "answer": {"value": None, "text": "Because."}}]}
+    counts = asyncio.run(judge_run(run_data, judge))
+    r = run_data["results"][0]
+    assert counts == {"open": 1, "calibration": 0}
+    assert r["passed"] is True and r["reason"] == "judge: Matches the data."
+    req = fake.requests[0]
+    assert req["response_format"]["json_schema"]["strict"] is True
+    assert req["messages"][0]["role"] == "system"
+    assert r["judge"]["usage"]["cost_micro_usd"] == 800 + 200 + 400  # 800 uncached+200 cached+out
+
+
+def test_cli_requires_an_openai_model(capsys, tmp_path):
+    run_file = tmp_path / "run.json"
+    run_file.write_text(json.dumps({"results": []}))
+    for argv in (["run", "--agent", "openai", "--limit", "1"],
+                 ["judge", str(run_file), "--provider", "openai"]):
+        try:
+            main(argv)
+        except SystemExit as e:
+            assert e.code == 2
+        else:
+            raise AssertionError("expected an argparse error")
+    assert "needs --model" in capsys.readouterr().err

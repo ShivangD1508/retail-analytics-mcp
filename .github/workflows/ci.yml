@@ -22,6 +22,7 @@ jobs:
       - run: make test
       - run: make data ORDERS=20000
       - run: make smoke
+      - run: make eval-oracle
 
   # Windows check: runs the Makefile's commands directly (no make), and confirms the
   # .venv\Scripts\retail-mcp.exe entry point that .mcp.json points to exists.
@@ -35,9 +36,11 @@ jobs:
           cache: pip
       - run: python -m venv .venv
       - run: .venv\Scripts\python -m pip install -e ".[dev]"
-      - run: .venv\Scripts\ruff check src tests scripts/smoke_test.py scripts/load_warehouse.py
+      - run: .venv\Scripts\ruff check src tests evals scripts/smoke_test.py scripts/load_warehouse.py
       - run: .venv\Scripts\pytest -q
       - run: .venv\Scripts\python scripts/generate_sample_data.py --orders 20000 --out data/raw
       - run: .venv\Scripts\python scripts/load_warehouse.py --raw data/raw --db data/warehouse.duckdb
       - run: .venv\Scripts\python scripts/smoke_test.py
+      - run: .venv\Scripts\retail-eval run --agent sql-oracle --min-accuracy 1.0
+      - run: .venv\Scripts\retail-eval run --agent tool-oracle --min-accuracy 1.0
       - run: if (-not (Test-Path .venv\Scripts\retail-mcp.exe)) { exit 1 }

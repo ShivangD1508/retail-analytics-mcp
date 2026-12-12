@@ -8,8 +8,8 @@ warehouse, they can pull raw PII, launch runaway queries, loop for dozens of too
 follow instructions planted inside customer text. This server sits between the agent and the
 data and enforces the rules, while still giving the agent first-class analysis tools.
 
-> Status: **v0.1, core server**. Evals, red teaming, tracing and deployment are on the
-> [roadmap](#roadmap).
+> Status: **v0.1 core server + eval framework**. Red teaming, tracing and deployment are on
+> the [roadmap](#roadmap).
 
 ## Architecture
 
@@ -98,14 +98,17 @@ src/retail_mcp/
     analysis.py          funnel, cohort retention, segment metrics
 scripts/                 sample-data generator, warehouse loader, MCP smoke test
 tests/                   guardrail + tool + end-to-end MCP tests
-evals/                   golden question set (growing toward 300)
+evals/                   golden question set (297 questions), eval docs
 ```
 
 ## Roadmap
 
 - [x] **v0.1, core:** MCP server, analysis tools, 6 guardrail layers, tests, CI
-- [ ] **Evals:** ~300 golden questions, execution accuracy, LLM-as-judge validated against
-      human labels (Cohen's κ), version comparisons with confidence intervals, run in CI
+- [x] **Evals (framework):** 297 golden questions with gold answers computed from the
+      warehouse; rule scorer; harness with scripted reference agents at 100% in CI; Claude and
+      OpenAI agents through the MCP tools (accuracy, tool selection, cost, latency); LLM-as-judge with
+      a Cohen's κ check against human labels; run comparison with paired bootstrap CIs and
+      McNemar. See [evals/README.md](evals/README.md). Live model results: not yet published
 - [ ] **Injection defense:** treat review text as untrusted; detect/neutralize instructions in data
 - [ ] **Red teaming:** promptfoo / garak attack suite, before/after blocked-attack rate
 - [ ] **Observability:** Langfuse traces, p95 latency and cost per 1K queries
