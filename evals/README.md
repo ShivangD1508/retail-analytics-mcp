@@ -96,8 +96,9 @@ retail-eval run --agent claude --model claude-sonnet-5-5 --effort low --category
 make eval-claude LIMIT=50 MODEL=claude-haiku-5-5
 ```
 
-Or on GitHub: Actions → **eval-claude** → Run workflow (needs the `ANTHROPIC_API_KEY`
-repository secret); the report shows in the run summary and the run file is an artifact.
+Or on GitHub: Actions → **eval-llm** → Run workflow, provider `anthropic` (needs the
+`ANTHROPIC_API_KEY` repository secret); the report shows in the run summary and the run file
+is an artifact.
 
 The run aborts after the first question if credentials or the model id are wrong. The report
 adds estimated cost (total, per question, per 1K questions), tokens, cache hits, API calls per
@@ -166,6 +167,10 @@ retail-eval compare evals/runs/<claude-run>.json evals/runs/<openai-run>.json
 - `--reasoning-effort` applies to OpenAI reasoning models only; leave it out for the others.
 - The agent sees the same server instructions and tools and submits through the same
   `submit_answer` tool (strict JSON schema) as the Claude agent, so scores are comparable.
+- On GitHub: add the `OPENAI_API_KEY` repository secret, then Actions → **eval-llm** → Run
+  workflow. Choose action `list-models` first (free) to see the model ids your key can use,
+  then action `eval` with that model and its prices. A judge from the other provider needs
+  that provider's secret too.
 - Budget tip: use a dedicated API key for this project and set a monthly limit in the
   provider's console; start with `--limit 20`.
 
