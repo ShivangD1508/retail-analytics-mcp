@@ -1,4 +1,4 @@
-.PHONY: setup data warehouse test smoke lint serve all
+.PHONY: setup data warehouse golden test smoke lint serve all
 
 ORDERS ?= 50000
 
@@ -12,6 +12,9 @@ data:
 warehouse:
 	python scripts/load_warehouse.py --raw data/raw --db data/warehouse.duckdb
 
+golden:
+	python evals/build_golden.py --db data/warehouse.duckdb
+
 test:
 	pytest -q
 
@@ -19,7 +22,7 @@ smoke:
 	python scripts/smoke_test.py
 
 lint:
-	ruff check src tests scripts/smoke_test.py scripts/load_warehouse.py
+	ruff check src tests evals scripts/smoke_test.py scripts/load_warehouse.py
 
 serve:
 	retail-mcp

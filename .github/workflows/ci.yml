@@ -35,7 +35,7 @@ jobs:
           cache: pip
       - run: python -m venv .venv
       - run: .venv\Scripts\python -m pip install -e ".[dev]"
-      - run: .venv\Scripts\ruff check src tests scripts/smoke_test.py scripts/load_warehouse.py
+      - run: .venv\Scripts\ruff check src tests evals scripts/smoke_test.py scripts/load_warehouse.py
       - run: .venv\Scripts\pytest -q
       - run: .venv\Scripts\python scripts/generate_sample_data.py --orders 20000 --out data/raw
       - run: .venv\Scripts\python scripts/load_warehouse.py --raw data/raw --db data/warehouse.duckdb
