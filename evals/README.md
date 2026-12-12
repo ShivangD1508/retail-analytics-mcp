@@ -82,12 +82,38 @@ Both must score 100%; CI enforces it. They already caught two real bugs:
 - **`segment_metrics`:** late-delivery rate and review score counted an order once per item
   (tool oracle 96.1% → 100% after the fix), and payment-type segments were non-deterministic.
 
+### Claude agent
+
+`--agent claude` runs a real Claude model as the agent. It sees what any MCP client shows its
+model (the server's instructions and tools), plus a `submit_answer` tool for the final answer,
+and runs a manual tool-use loop (`src/retail_evals/claude_agent.py`).
+
+```bash
+pip install -e ".[eval]"            # the anthropic SDK
+ant auth login                      # or set ANTHROPIC_API_KEY
+retail-eval run --agent claude --limit 20                       # Claude Opus 5.5, effort medium
+retail-eval run --agent claude --model claude-sonnet-5-5 --effort low --category segment
+make eval-claude LIMIT=50 MODEL=claude-haiku-5-5
+```
+
+Or on GitHub: Actions → **eval-claude** → Run workflow (needs the `ANTHROPIC_API_KEY`
+repository secret); the report shows in the run summary and the run file is an artifact.
+
+The run aborts after the first question if credentials or the model id are wrong. The report
+adds estimated cost (total, per question, per 1K questions), tokens, cache hits, API calls per
+question, and safety declines. Request settings: effort set explicitly, prompt caching on,
+server-side refusal fallback (`fallbacks: "default"`) on models that support it, no forced
+`tool_choice` (Opus 5.5 rejects it: the prompt asks for `submit_answer`, `strict: true` keeps
+its arguments valid, and the loop nudges once if a turn ends without it).
+
+Every run costs money. Start with `--limit 20` and read the cost line before a full run.
+
 ## Progress
 
 - [x] Golden dataset
 - [x] Scorer: number / label / ranking / refusal / PII checks
 - [x] Harness + oracle agents (in CI)
-- [ ] Claude agent through the MCP tools: execution accuracy, tool selection, cost, latency
+- [x] Claude agent through the MCP tools: execution accuracy, tool selection, cost, latency
 - [ ] LLM-as-judge for open answers, validated against human labels (Cohen's κ)
 - [ ] Version comparison with bootstrap confidence intervals
 

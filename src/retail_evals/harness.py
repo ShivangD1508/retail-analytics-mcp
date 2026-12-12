@@ -63,6 +63,11 @@ class ToolSession:
     trace: list[ToolCall] = field(default_factory=list)
     usage: dict[str, int] = field(default_factory=dict)  # tokens, filled in by LLM agents
 
+    @property
+    def instructions(self) -> str | None:
+        """The server's instructions, as an MCP client would show them to its model."""
+        return self.client.instructions
+
     async def list_tools(self) -> list[Any]:
         return (await self.client.list_tools()).tools
 
@@ -156,6 +161,8 @@ async def run_one(q: dict, agent: Agent, gold: Any, pii: PiiValues, settings: Se
             session = ToolSession(client)
             answer = await agent.answer(q, session)
     except Exception as e:  # noqa: BLE001 -- an agent crash fails the question, not the run
+        while isinstance(e, ExceptionGroup) and e.exceptions:  # the MCP client's task group wraps
+            e = e.exceptions[0]                                 # errors; report the real cause
         error = f"{type(e).__name__}: {e}"
     latency = (time.perf_counter() - t0) * 1000
     trace = session.trace if session else []
