@@ -1,4 +1,4 @@
-.PHONY: setup data warehouse golden test smoke eval-oracle eval-claude eval-openai lint serve all
+.PHONY: setup data warehouse golden test smoke eval-answer-keys eval-claude eval-openai lint serve all
 
 ORDERS ?= 50000
 MODEL ?= claude-opus-5-5
@@ -25,9 +25,9 @@ smoke:
 	python scripts/smoke_test.py
 
 # Scripted "perfect" agents: must score 100%, else a question, guardrail, scorer or tool is broken
-eval-oracle:
-	retail-eval run --agent sql-oracle --min-accuracy 1.0 --out evals/runs/sql-oracle.json
-	retail-eval run --agent tool-oracle --min-accuracy 1.0 --out evals/runs/tool-oracle.json
+eval-answer-keys:
+	retail-eval run --agent answer-key-sql --min-accuracy 1.0 --out evals/runs/answer-key-sql.json
+	retail-eval run --agent answer-key-tools --min-accuracy 1.0 --out evals/runs/answer-key-tools.json
 
 # Real Claude through the MCP tools; costs money. `ant auth login` or set ANTHROPIC_API_KEY.
 eval-claude:
@@ -45,4 +45,4 @@ lint:
 serve:
 	retail-mcp
 
-all: setup data test smoke eval-oracle
+all: setup data test smoke eval-answer-keys

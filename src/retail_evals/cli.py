@@ -1,7 +1,7 @@
 """Command line for the eval harness.
 
-  retail-eval run --agent sql-oracle                 run all questions, write evals/runs/<name>.json
-  retail-eval run --agent tool-oracle --min-accuracy 1.0   fail (exit 1) below a threshold (CI)
+  retail-eval run --agent answer-key-sql                 run all questions, write evals/runs/<name>.json
+  retail-eval run --agent answer-key-tools --min-accuracy 1.0   fail (exit 1) below a threshold (CI)
   retail-eval run --agent claude --limit 10         Claude through the MCP tools (costs money;
                                                      needs `ant auth login` or ANTHROPIC_API_KEY)
   retail-eval run --agent openai --model <id> --limit 10   an OpenAI model (needs OPENAI_API_KEY;

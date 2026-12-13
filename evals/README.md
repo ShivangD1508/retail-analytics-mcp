@@ -53,10 +53,10 @@ Refusing an answerable question fails it.
 ## Running an eval
 
 ```bash
-retail-eval run --agent sql-oracle          # or tool-oracle; writes evals/runs/<agent>-<time>.json
-retail-eval run --agent tool-oracle --category segment funnel --limit 20
+retail-eval run --agent answer-key-sql          # or answer-key-tools; writes evals/runs/<agent>-<time>.json
+retail-eval run --agent answer-key-tools --category segment funnel --limit 20
 retail-eval report evals/runs/<file>.json   # summary + failures of a saved run
-make eval-oracle                            # both oracles, must be 100% (runs in CI)
+make eval-answer-keys                            # both answer-key agents, must be 100% (runs in CI)
 ```
 
 For each question the harness starts a fresh server session (own step budget), gives the agent
@@ -68,19 +68,19 @@ Reported: accuracy (overall, by answer type, category and expected tool), partia
 guardrail pass rate, tool selection (did the agent use `expected_tool`?), p50/p95 latency,
 tool calls per question, blocked calls, agent errors, tokens.
 
-### Oracles
+### Answer-key agents
 
 Scripted "perfect" agents (no LLM, free, deterministic) that test everything around the agent:
 
 | agent | answers with | a failure means |
 |---|---|---|
-| `sql-oracle` | each question's `reference_sql`, sent through `run_query` | broken question, a guardrail blocking a legit query, or a scorer bug |
-| `tool-oracle` | the purpose-built tool named in the question's `oracle` spec | that tool disagrees with the reference SQL: a tool bug |
+| `answer-key-sql` | each question's `reference_sql`, sent through `run_query` | broken question, a guardrail blocking a legit query, or a scorer bug |
+| `answer-key-tools` | the purpose-built tool named in the question's `tool_answer` spec | that tool disagrees with the reference SQL: a tool bug |
 
 Both must score 100%; CI enforces it. They already caught two real bugs:
 - **scorer:** digits inside hashed values (`pii_6591ec3001`) were flagged as leaked zip codes.
 - **`segment_metrics`:** late-delivery rate and review score counted an order once per item
-  (tool oracle 96.1% → 100% after the fix), and payment-type segments were non-deterministic.
+  (answer-key-tools 96.1% → 100% after the fix), and payment-type segments were non-deterministic.
 
 ### Claude agent
 
@@ -207,7 +207,7 @@ How to read it:
 - **`--fail-if-worse`** exits 1 when B is significantly worse (CI entirely below 0), so it
   can gate a pull request.
 
-Worked example: the tool oracle before and after the `segment_metrics` fix (per-item
+Worked example: answer-key-tools before and after the `segment_metrics` fix (per-item
 weighting of late rate and review score, see `git log`):
 
 ```text
@@ -232,7 +232,7 @@ even though the overall result is clear: small slices need bigger changes to sho
 
 - [x] Golden dataset
 - [x] Scorer: number / label / ranking / refusal / PII checks
-- [x] Harness + oracle agents (in CI)
+- [x] Harness + answer-key agents (in CI)
 - [x] Claude agent through the MCP tools: execution accuracy, tool selection, cost, latency
 - [x] LLM-as-judge for open answers, validated against human labels (Cohen's κ)
 - [x] Version comparison with bootstrap confidence intervals

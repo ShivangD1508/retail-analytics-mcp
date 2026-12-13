@@ -86,15 +86,15 @@ def templated() -> list[dict]:
         qs.append({"category": category, "answer_type": answer_type, "question": question,
                    "reference_sql": " ".join(sql.split()), "expected_tool": tool, **extra})
 
-    # "oracle" says how a perfect agent would answer with the purpose-built tool: which tool,
-    # which arguments, and which value to read from the result. The harness's tool oracle uses
+    # "tool_answer" says how a perfect agent would answer with the purpose-built tool: which tool,
+    # which arguments, and which value to read from the result. The answer-key-tools agent uses
     # it to check that each tool agrees with the reference SQL.
     def seg(dimension, metric, pick, year=None):
         args = {"dimension": dimension, "metric": metric, "top_n": 50}
         if year:
             args |= {"start": f"{year}-01-01", "end": f"{year + 1}-01-01"}
         return {"expected_tool": "segment_metrics",
-                "oracle": {"tool": "segment_metrics", "args": args, "pick": pick}}
+                "tool_answer": {"tool": "segment_metrics", "args": args, "pick": pick}}
 
     # ---- counts
     add("count", "number", "How many orders are in the warehouse?", "SELECT COUNT(*) FROM orders")
@@ -155,7 +155,7 @@ def templated() -> list[dict]:
     for i, s in enumerate(STATES):
         add("segment", "number",
             pick(["What is total revenue from customers in {s}?",
-                  "How much revenue comes from {n}?"], i, s=s, n=STATE_NAMES[s]),
+                  "How much revenue comes from customers in {n}?"], i, s=s, n=STATE_NAMES[s]),
             f"SELECT SUM(oi.price + oi.freight_value) FROM {ITEMS} JOIN customers c "
             f"USING (customer_id) WHERE {ACTIVE} AND c.customer_state = '{s}'",
             **seg("customer_state", "revenue", s))
@@ -196,7 +196,7 @@ def templated() -> list[dict]:
     for i, s in enumerate(STATES):
         add("segment", "number",
             pick(["What was 2017 revenue from customers in {s}?",
-                  "How much revenue came from {n} in 2017?"], i, s=s, n=STATE_NAMES[s]),
+                  "How much revenue came from customers in {n} in 2017?"], i, s=s, n=STATE_NAMES[s]),
             f"SELECT SUM(oi.price + oi.freight_value) FROM {ITEMS} JOIN customers c "
             f"USING (customer_id) WHERE {ACTIVE} AND c.customer_state = '{s}' "
             f"AND {when('2017-01-01', '2018-01-01')}", **seg("customer_state", "revenue", s, 2017))
@@ -256,7 +256,7 @@ def templated() -> list[dict]:
             f"SELECT AVG(oi.freight_value) FROM {ITEMS} WHERE {CAT} = '{c}'")
         add("items", "number",
             pick(["What is the average price of an item in {c}?",
-                  "Average selling price for {c} items?"], i, c=c),
+                  "Average item price (per item sold) for {c}?"], i, c=c),
             f"SELECT AVG(oi.price) FROM {ITEMS} WHERE {CAT} = '{c}'")
 
     # ---- funnel (order_funnel: a step counts as reached if it or any later step happened)
@@ -274,7 +274,7 @@ def templated() -> list[dict]:
                      i, q=qname, step=step),
                 f"SELECT COUNT({expr}) * 1.0 / COUNT(*) FROM orders o WHERE {when(start, end)}",
                 tool="order_funnel",
-                oracle={"tool": "order_funnel", "args": {"start": start, "end": end},
+                tool_answer={"tool": "order_funnel", "args": {"start": start, "end": end},
                         "pick": step})
 
     # ---- retention (cohort_retention: cohort = month of first active purchase)
@@ -293,7 +293,7 @@ def templated() -> list[dict]:
                 f"f.cohort, b.m) = {n}) * 1.0 / COUNT(DISTINCT f.person) FROM firsts f "
                 f"JOIN buys b USING (person) WHERE f.cohort = DATE '{ym}-01'",
                 tool="cohort_retention",
-                oracle={"tool": "cohort_retention",
+                tool_answer={"tool": "cohort_retention",
                         "args": {"months": n, "start": month_range(ym)[0],
                                  "end": month_range(ym)[1]},
                         "pick": [ym, f"m{n}"]})

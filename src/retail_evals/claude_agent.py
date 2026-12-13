@@ -106,7 +106,7 @@ class ClaudeAgent:
     @property
     def client(self) -> Any:
         if self._client is None:
-            import anthropic  # imported lazily so the oracles run without the SDK
+            import anthropic  # imported lazily so the answer-key agents run without the SDK
 
             self._client = anthropic.AsyncAnthropic()
         return self._client
