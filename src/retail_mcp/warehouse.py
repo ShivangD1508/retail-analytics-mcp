@@ -28,6 +28,41 @@ class QueryTimeout(RuntimeError):
     pass
 
 
+class QueryError(ValueError):
+    """The database rejected agent SQL. The message is DuckDB's own, cleaned up, so the agent
+    can fix its query (the first live eval run lost 155 calls to a bare 'Error executing tool')."""
+
+
+# Functions from other SQL dialects that agents reach for, and the DuckDB way to do it.
+_DIALECT_HINTS = {
+    "julianday": "date_diff('day', start_ts, end_ts) for whole days, or "
+                 "epoch(end_ts - start_ts) / 86400 for fractional days",
+    "datediff": "date_diff('day', start_ts, end_ts)",
+    "strftime('%s'": "epoch(ts)",
+    "unix_timestamp": "epoch(ts)",
+    "to_days": "date_diff('day', start_ts, end_ts)",
+    "dateadd": "ts + INTERVAL 30 DAY",
+    "ifnull": "coalesce(a, b)",
+    "isnull(": "coalesce(a, b) or `a IS NULL`",
+}
+_MAX_ERROR_CHARS = 600
+
+
+def _clean_error(e: Exception, sql: str, salt: str) -> str:
+    """DuckDB's message without the caret diagram and our row-cap wrapper, trimmed, with
+    a DuckDB equivalent for functions from other dialects."""
+    lines = [ln for ln in str(e).splitlines()
+             if ln.strip() and not ln.startswith("LINE ") and not set(ln.strip()) <= {"^"}]
+    msg = " ".join(ln.strip() for ln in lines)
+    if len(msg) > _MAX_ERROR_CHARS:
+        msg = msg[:_MAX_ERROR_CHARS] + " ..."
+    low = sql.lower()
+    hints = [f"{fn.rstrip('(')} -> {fix}" for fn, fix in _DIALECT_HINTS.items() if fn in low]
+    if hints:
+        msg += " | This is DuckDB SQL: " + "; ".join(hints)
+    return msg.replace(salt, "***") if salt else msg
+
+
 @dataclass
 class QueryResult:
     columns: list[str]
@@ -135,7 +170,10 @@ class Warehouse:
         checked = validate_sql(sql, self.tables)
         wrapped = f"SELECT * FROM ({checked.sql}) AS _q LIMIT {cap + 1}"
         t0 = time.perf_counter()
-        df = self._run(wrapped, con=self.con)  # the masked views, never the real tables
+        try:
+            df = self._run(wrapped, con=self.con)  # the masked views, never the real tables
+        except duckdb.Error as e:
+            raise QueryError(_clean_error(e, sql, self.settings.pii_salt)) from e
         elapsed = (time.perf_counter() - t0) * 1000
         truncated = len(df) > cap
         df = df.head(cap)

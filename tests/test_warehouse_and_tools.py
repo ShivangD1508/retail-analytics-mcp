@@ -87,3 +87,49 @@ def test_describe_table_flags_pii(wh):
     assert flags["customer_unique_id"] is True and flags["customer_state"] is False
     with pytest.raises(ValueError):
         schema.describe_table(wh, "nope")
+
+
+def test_query_errors_never_show_the_pii_salt(db_path):
+    from retail_mcp.config import Settings
+    from retail_mcp.warehouse import QueryError, Warehouse
+
+    wh = Warehouse(Settings(db_path=db_path, pii_salt="s3cr3t-salt"))
+    try:
+        for sql in ("SELECT CAST(customer_zip_code_prefix AS INTEGER) AS z FROM customers",
+                    "SELECT customer_unique_id + 1 AS z FROM customers",
+                    "SELECT nope FROM customers"):
+            with pytest.raises(QueryError) as e:
+                wh.query(sql)
+            assert "s3cr3t-salt" not in str(e.value) and "sha256" not in str(e.value)
+    finally:
+        wh.close()
+
+
+def test_segment_metrics_customer_state_filter(wh):
+    from retail_mcp.tools.analysis import segment_metrics
+
+    out = segment_metrics(wh, "category", "revenue", top_n=50, customer_state="sp")
+    assert out["customer_state"] == "SP"
+    ref = wh.trusted(
+        "SELECT t.product_category_name_english AS cat, SUM(oi.price + oi.freight_value) AS v "
+        "FROM orders o JOIN customers c USING (customer_id) JOIN order_items oi USING (order_id) "
+        "JOIN products p USING (product_id) JOIN category_translation t USING "
+        "(product_category_name) WHERE c.customer_state = 'SP' AND o.order_status NOT IN "
+        "('canceled', 'unavailable') GROUP BY 1")
+    expected = dict(zip(ref["cat"], ref["v"], strict=True))
+    checked = [(cat, value) for cat, value, _ in out["rows"] if cat != "unknown"]  # untranslated
+    assert len(checked) >= 5
+    for cat, value in checked:
+        assert value == pytest.approx(expected[cat])
+    with pytest.raises(ValueError):
+        segment_metrics(wh, "category", "revenue", customer_state="SP' OR 1=1 --")
+
+
+def test_segment_metrics_ascending_finds_the_lowest(wh):
+    from retail_mcp.tools.analysis import segment_metrics
+
+    high = segment_metrics(wh, "customer_state", "avg_review_score", top_n=50)["rows"]
+    low = segment_metrics(wh, "customer_state", "avg_review_score", top_n=3, ascending=True)
+    assert low["order"] == "lowest first"
+    assert [r[0] for r in low["rows"]] == [r[0] for r in high[::-1][:3]] or \
+        [r[1] for r in low["rows"]] == sorted(r[1] for r in high)[:3]
