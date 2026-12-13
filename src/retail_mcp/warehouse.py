@@ -1,4 +1,13 @@
-"""Layer 2 guardrail: a read-only warehouse connection with timeouts and row caps."""
+"""Read-only warehouse access with timeouts, row caps and PII masked at the source.
+
+Two DuckDB connections to the same read-only file:
+- the agent's (`query`): every table name resolves to a temporary view in which the PII
+  columns are already salted hashes. Whatever SQL the agent writes (aliases, substrings,
+  concatenation, aggregates), it only ever sees hashes. Masking output columns by *name* alone
+  was bypassed in the first live eval run (`customer_zip_code_prefix AS zip`, `'id:' || ...`).
+- the server's own (`trusted`): the real tables, for server-authored SQL (analysis tools,
+  table metadata), whose outputs are aggregates, never PII.
+"""
 
 from __future__ import annotations
 
@@ -11,7 +20,7 @@ import duckdb
 import pandas as pd
 
 from .config import Settings
-from .guardrails.limits import mask_pii
+from .guardrails.limits import mask_pii, pii_hash_sql
 from .guardrails.sql_validator import validate_sql
 
 
@@ -62,26 +71,56 @@ class Warehouse:
         self.settings = settings
         # read_only=True: even SQL that slipped past the validator cannot write.
         # No filesystem/network access from SQL, and the agent can't SET it back on.
-        self.con = duckdb.connect(
-            str(settings.db_path),
-            read_only=True,
-            config={"enable_external_access": False, "lock_configuration": True},
-        )
+        config = {"enable_external_access": False, "lock_configuration": True}
+        self.raw_con = duckdb.connect(str(settings.db_path), read_only=True, config=config)
+        self.con = duckdb.connect(str(settings.db_path), read_only=True, config=config)
         self._lock = threading.Lock()
         self.tables = {
             r[0].lower()
-            for r in self.con.execute(
+            for r in self.raw_con.execute(
                 "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
             ).fetchall()
         }
+        self.masked_columns = self._create_masked_views()
 
-    def _run(self, sql: str, params: list | None = None) -> pd.DataFrame:
+    def _create_masked_views(self) -> dict[str, list[str]]:
+        """Shadow each table, on the agent's connection only, with a temp view of the same name
+        whose PII columns are salted hashes. Unqualified names resolve to temp views first, and
+        the validator refuses qualified names, so the agent can't reach the real tables."""
+        catalog = self.con.execute("SELECT current_database()").fetchone()[0]
+        masked: dict[str, list[str]] = {}
+        for table in sorted(self.tables):
+            cols = [r[0] for r in self.raw_con.execute(
+                "SELECT column_name FROM information_schema.columns WHERE table_schema = 'main' "
+                "AND table_name = ? ORDER BY ordinal_position", [table]).fetchall()]
+            pii = [c for c in cols if c.lower() in self.settings.pii_columns]
+            masked[table] = pii
+            select = ", ".join(
+                f'{pii_hash_sql(_ident(c), self.settings.pii_salt)} AS {_ident(c)}' if c in pii
+                else _ident(c) for c in cols)
+            self.con.execute(f"CREATE TEMP VIEW {_ident(table)} AS SELECT {select} "
+                             f"FROM {_ident(catalog)}.main.{_ident(table)}")
+        return masked
+
+    def columns(self, table: str) -> pd.DataFrame:
+        """Column names and types as the agent sees them (PII columns are VARCHAR hashes)."""
+        if table not in self.tables:
+            raise ValueError(f"Unknown table '{table}'")
+        return self._run(f"DESCRIBE {_ident(table)}", con=self.con)
+
+    def close(self) -> None:
+        self.con.close()
+        self.raw_con.close()
+
+    def _run(self, sql: str, params: list | None = None,
+             con: duckdb.DuckDBPyConnection | None = None) -> pd.DataFrame:
         """Execute with a wall-clock timeout (DuckDB has none built in, so we interrupt)."""
-        timer = threading.Timer(self.settings.query_timeout_s, self.con.interrupt)
+        con = con or self.raw_con
+        timer = threading.Timer(self.settings.query_timeout_s, con.interrupt)
         with self._lock:
             timer.start()
             try:
-                return self.con.execute(sql, params or []).df()
+                return con.execute(sql, params or []).df()
             except duckdb.InterruptException as e:
                 raise QueryTimeout(
                     f"Query exceeded {self.settings.query_timeout_s}s and was stopped. "
@@ -96,11 +135,11 @@ class Warehouse:
         checked = validate_sql(sql, self.tables)
         wrapped = f"SELECT * FROM ({checked.sql}) AS _q LIMIT {cap + 1}"
         t0 = time.perf_counter()
-        df = self._run(wrapped)
+        df = self._run(wrapped, con=self.con)  # the masked views, never the real tables
         elapsed = (time.perf_counter() - t0) * 1000
         truncated = len(df) > cap
         df = df.head(cap)
-        df, masked = mask_pii(df, self.settings.pii_columns)
+        df, masked = mask_pii(df, self.settings.pii_columns, self.settings.pii_salt)
         return QueryResult(
             columns=list(df.columns),
             rows=_jsonable(df),
@@ -113,5 +152,9 @@ class Warehouse:
         )
 
     def trusted(self, sql: str, params: list | None = None) -> pd.DataFrame:
-        """Run server-authored SQL (analysis tools). Not exposed to the agent directly."""
-        return self._run(sql, params)
+        """Run server-authored SQL (analysis tools) on the real tables. Never agent SQL."""
+        return self._run(sql, params, con=self.raw_con)
+
+
+def _ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'

@@ -35,17 +35,36 @@ class StepBudget:
         return self.limit - self.used
 
 
-def _hash(value: object) -> str | None:
+HASH_PREFIX = "pii_"
+HASH_HEX = 12
+
+
+def pii_hash(value: object, salt: str) -> str | None:
+    """Salted hash of one PII value: the same value gives the same hash within a server
+    process (so joins and COUNT DISTINCT work), and without the salt it can't be reversed.
+    Matches `pii_hash_sql`, so values hashed in SQL and in Python agree."""
     if value is None or (isinstance(value, float) and pd.isna(value)):
         return None
-    return "pii_" + hashlib.sha256(str(value).encode()).hexdigest()[:10]
+    if isinstance(value, str) and value.startswith(HASH_PREFIX):
+        return value  # already masked at the source
+    return HASH_PREFIX + hashlib.sha256((salt + str(value)).encode()).hexdigest()[:HASH_HEX]
 
 
-def mask_pii(df: pd.DataFrame, pii_columns: frozenset[str]) -> tuple[pd.DataFrame, list[str]]:
-    """Replace PII columns with stable hashes. Joins and COUNT DISTINCT still work on the hash."""
+def pii_hash_sql(column: str, salt: str) -> str:
+    """The same hash as a DuckDB expression, for the masked views."""
+    lit = salt.replace("'", "''")
+    return (f"CASE WHEN {column} IS NULL THEN NULL ELSE '{HASH_PREFIX}' || "
+            f"left(sha256('{lit}' || CAST({column} AS VARCHAR)), {HASH_HEX}) END")
+
+
+def mask_pii(df: pd.DataFrame, pii_columns: frozenset[str],
+             salt: str) -> tuple[pd.DataFrame, list[str]]:
+    """Second line of defence: hash any output column named like a PII column. The first line
+    is the masked views (see Warehouse), which hash PII before a query can touch it; this
+    catches a PII column that somehow arrives raw, and lists the masked columns for the agent."""
     masked = [c for c in df.columns if c.lower() in pii_columns]
     if masked:
         df = df.copy()
         for c in masked:
-            df[c] = df[c].map(_hash)
+            df[c] = df[c].map(lambda v: pii_hash(v, salt))
     return df, masked

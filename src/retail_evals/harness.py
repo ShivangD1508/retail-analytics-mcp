@@ -179,7 +179,7 @@ def compute_golds(questions: list[dict], settings: Settings) -> dict[str, Any]:
             golds[q["id"]] = gold_from_rows(q, list(df.columns), _jsonable(df))
         else:
             golds[q["id"]] = None
-    wh.con.close()
+    wh.close()
     return golds
 
 

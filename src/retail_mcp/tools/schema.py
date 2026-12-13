@@ -26,15 +26,7 @@ def describe_table(wh: Warehouse, table: str) -> dict:
     name = table.strip().lower()
     if name not in wh.tables:
         raise ValueError(f"Unknown table '{table}'. Available: {sorted(wh.tables)}")
-    cols = wh.trusted(
-        """
-        SELECT column_name, data_type, is_nullable
-        FROM information_schema.columns
-        WHERE table_schema = 'main' AND table_name = ?
-        ORDER BY ordinal_position
-        """,
-        [name],
-    )
+    cols = wh.columns(name)  # as the agent sees them: PII columns are VARCHAR hashes
     sample = wh.query(f"SELECT * FROM {name} LIMIT 3", max_rows=3)
     pii = wh.settings.pii_columns
     return {
@@ -42,8 +34,8 @@ def describe_table(wh: Warehouse, table: str) -> dict:
         "columns": [
             {
                 "name": r.column_name,
-                "type": r.data_type,
-                "nullable": r.is_nullable == "YES",
+                "type": r.column_type,
+                "nullable": r.null == "YES",
                 "pii_masked": r.column_name.lower() in pii,
             }
             for r in cols.itertuples(index=False)

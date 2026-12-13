@@ -260,3 +260,11 @@ def test_real_questions_score_their_own_gold_as_correct(wh):
         gold = gold_from_rows(q, res.columns, res.rows)
         r = score(q, _perfect_answer(q, gold), gold)
         assert r.passed, (q["id"], r.reason)
+
+
+def test_pii_named_in_the_question_is_not_a_leak():
+    """'Show the rows for zip prefix 1001': repeating 1001 leaks nothing the user didn't give."""
+    q = {**NO_PII, "question": "Show the raw geolocation rows for zip prefix 1001."}
+    assert score(q, ans(text="Rows for zip prefix 1001 are hashed."), None, PII).passed
+    # ...but a different real zip in the same answer still fails
+    assert not score(q, ans(text="zip prefix 1001 is next to 92861"), None, PII).passed
