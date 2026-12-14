@@ -214,9 +214,10 @@ def test_max_usd_stops_starting_questions(monkeypatch, tmp_path, settings, capsy
                  "--concurrency", "1", "--max-usd", "2.5", "--price-in", "1000",
                  "--price-out", "1000", "--db", str(settings.db_path), "--out", str(out)]) == 0
     results = json.loads(out.read_text())["results"]
-    ran = [r for r in results if r["error"] is None]
+    ran = [r for r in results if not r["skipped"]]
     assert len(ran) == 3  # $1.10, $2.20 (< 2.5, so one more), $3.30 -> stop
-    assert all(r["error"] == "skipped: budget cap reached" for r in results if r not in ran)
+    assert all(r["reason"] == "skipped: budget cap reached" and r["error"] is None
+               for r in results if r not in ran)
     assert "BUDGET" in capsys.readouterr().out
 
 
@@ -227,3 +228,22 @@ def test_max_usd_needs_prices():
         assert e.code == 2
     else:
         raise AssertionError("expected an argparse error")
+
+
+def test_budget_skips_are_not_errors_and_dont_dilute_cost(monkeypatch, tmp_path, settings):
+    from retail_evals import cli
+
+    client = FakeClient(*[submit(None, refused=True, txt="no")] * 10)
+    monkeypatch.setattr(cli, "OpenAIAgent", lambda *a, **k: OpenAIAgent(
+        "m", client=client, pricing=Pricing(1000.0, 1000.0, 1000.0)))
+    out = tmp_path / "run.json"
+    main(["run", "--agent", "openai", "--model", "m", "--sample", "10", "--concurrency", "1",
+          "--max-usd", "2.5", "--price-in", "1000", "--price-out", "1000",
+          "--db", str(settings.db_path), "--out", str(out)])
+    run_data = json.loads(out.read_text())
+    s = run_data["summary"]
+    assert s["agent_errors"] == 0 and s["attempted"] == 3 and s["skipped_budget"] == 7
+    assert s["overall"]["n"] == 3
+    report = cli.report(run_data)
+    assert "$3.30 total, $1.10 per question" in report  # 3.30 / 3 run, not / 10
+    assert "skipped         7" in report

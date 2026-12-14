@@ -87,13 +87,25 @@ The server's own instructions follow.
 NUDGE = "Please call submit_answer now with your final answer."
 
 
-def _cost_micro_usd(model: str, usage: dict[str, int]) -> int:
-    inp, out, read = PRICES.get(model, PRICES[DEFAULT_MODEL])
+def _cost_micro_usd(model: str, usage: dict[str, int]) -> int | None:
+    """Estimated cost, or None for a model with no known price (never another model's price,
+    which could understate spending and let a --max-usd cap run over)."""
+    if model not in PRICES:
+        return None
+    inp, out, read = PRICES[model]
     usd = (usage.get("input_tokens", 0) * inp
            + usage.get("cache_creation_input_tokens", 0) * inp * 1.25
            + usage.get("cache_read_input_tokens", 0) * read
            + usage.get("output_tokens", 0) * out) / 1e6
     return round(usd * 1e6)
+
+
+def _set_cost(usage: dict[str, int], model: str) -> None:
+    cost = _cost_micro_usd(model, usage)
+    if cost is None:
+        usage["cost_unknown"] = 1
+    else:
+        usage["cost_micro_usd"] = cost
 
 
 class ClaudeAgent:
@@ -166,7 +178,7 @@ class ClaudeAgent:
                 messages.append({"role": "user", "content": results})
             raise RuntimeError(f"no answer after {self.max_turns} turns")
         finally:
-            usage["cost_micro_usd"] = _cost_micro_usd(self.model, usage)
+            _set_cost(usage, self.model)
 
     def _add_usage(self, usage: dict[str, int], response: Any) -> None:
         u = response.usage

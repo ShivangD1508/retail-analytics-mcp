@@ -29,8 +29,9 @@ from retail_mcp.config import Settings
 
 from .agents import AGENTS
 from .claude_agent import DEFAULT_MODEL, ClaudeAgent
+from .claude_agent import PRICES as CLAUDE_PRICES
 from .compare import compare, format_comparison
-from .harness import BUDGET_SKIP, ROOT, Result, load_questions, run_eval, save_run, summarize
+from .harness import ROOT, Result, load_questions, run_eval, save_run, summarize
 from .judge import Judge, judge_run
 from .labels import agreement, format_agreement, label_run, load_labels
 from .openai_agent import OpenAIAgent, OpenAIJudge, Pricing
@@ -78,10 +79,12 @@ def report(run: dict, max_failures: int = 15) -> str:
         f"latency         p50 {s['latency_ms'].get('p50')} ms, p95 {s['latency_ms'].get('p95')} ms",
         f"tool calls      {s['avg_tool_calls']} per question, {s['blocked_tool_calls']} blocked",
         f"agent errors    {s['agent_errors']}",
+        *([f"skipped         {s['skipped_budget']} (budget cap reached before they started)"]
+          if s.get("skipped_budget") else []),
     ]
     u = s["usage"]
     if u.get("api_calls"):
-        n = m["n_questions"] or 1
+        n = s.get("attempted", m["n_questions"]) or 1  # cost per question actually run
         lines += [
             _cost_line(u, n),
             (f"tokens          {u.get('input_tokens', 0):,} in, {u.get('output_tokens', 0):,} out, "
@@ -286,6 +289,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.max_usd is not None:
         if args.agent == "openai" and not agent.pricing.known:
             ap.error("--max-usd needs --price-in and --price-out, to know what is being spent")
+        if args.agent == "claude" and args.model not in CLAUDE_PRICES:
+            ap.error(f"--max-usd: no price is known for {args.model}, so spending can't be "
+                     f"tracked (priced: {', '.join(sorted(CLAUDE_PRICES))})")
         cap = round(args.max_usd * 1e6)
     if args.agent in LLM_AGENTS and questions:
         results = asyncio.run(_run_llm(questions, agent, settings, args.transport,
@@ -310,7 +316,7 @@ def main(argv: list[str] | None = None) -> int:
                  "reasoning_effort": args.reasoning_effort, "max_turns": args.max_turns}
     run = save_run(out, agent, results, settings, meta)
     print(report(run))
-    skipped = sum(r.error == BUDGET_SKIP for r in results)
+    skipped = sum(r.skipped for r in results)
     if skipped:
         print(f"\nBUDGET: --max-usd {args.max_usd} reached; {skipped} questions were not run")
     print(f"\nsaved {out}")

@@ -167,6 +167,7 @@ class Result:
     usage: dict[str, int]
     error: str | None = None
     judge: dict[str, Any] | None = None  # LLM judge verdict, if judged (see judge.py)
+    skipped: bool = False  # not run: the --max-usd budget was reached first (not an error)
 
 
 def compute_golds(questions: list[dict], settings: Settings) -> dict[str, Any]:
@@ -234,7 +235,7 @@ async def run_eval(questions: list[dict], agent: Agent, settings: Settings,
             if max_micro_usd is not None and spent >= max_micro_usd:
                 r = Result(q["id"], q["category"], q["answer_type"], q.get("expected_tool"),
                            q["question"], None, golds[q["id"]], None, 0.0, BUDGET_SKIP, [], [],
-                           0.0, {}, error=BUDGET_SKIP)
+                           0.0, {}, skipped=True)
             else:
                 r = await run_one(q, agent, golds[q["id"]], pii, settings, transport)
                 spent += r.usage.get("cost_micro_usd", 0)
@@ -259,7 +260,10 @@ def _rate(rs: list[Result]) -> dict[str, Any]:
             "accuracy": round(passed / len(scored), 4) if scored else None}
 
 
-def summarize(results: list[Result]) -> dict[str, Any]:
+def summarize(all_results: list[Result]) -> dict[str, Any]:
+    """Summary of the questions that ran; questions skipped by the budget cap are only counted
+    (so they are neither failures nor errors, and don't dilute cost or latency per question)."""
+    results = [r for r in all_results if not r.skipped]
     by_type: dict[str, list[Result]] = defaultdict(list)
     by_cat: dict[str, list[Result]] = defaultdict(list)
     by_tool: dict[str, list[Result]] = defaultdict(list)
@@ -291,6 +295,8 @@ def summarize(results: list[Result]) -> dict[str, Any]:
         if results else 0,
         "blocked_tool_calls": sum(c["status"] != "ok" for r in results for c in r.trace),
         "agent_errors": sum(r.error is not None for r in results),
+        "attempted": len(results),
+        "skipped_budget": len(all_results) - len(results),
         "usage": dict(usage),
     }
 
