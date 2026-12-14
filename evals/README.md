@@ -237,3 +237,6 @@ even though the overall result is clear: small slices need bigger changes to sho
 - [x] LLM-as-judge for open answers, validated against human labels (Cohen's κ)
 - [x] Version comparison with bootstrap confidence intervals
 
+- [x] OpenAI agent and judge; full live runs on GitHub Actions (82.5% → 95.0% on
+      `gpt-4.1-mini`, see the main [README](../README.md#results-found-fixed-measured))
+- [ ] Human labels for the judge's κ (`retail-eval label`)

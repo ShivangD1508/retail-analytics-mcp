@@ -49,6 +49,57 @@ model can talk its way around it, and only measuring it showed the gap.
 The server still sends the model instructions and definitions, because they help it behave
 well. They're one layer of defence, not the security boundary.
 
+## Results: found, fixed, measured
+
+The eval suite runs on GitHub Actions (`eval-llm` workflow). Below are three full runs of
+`gpt-4.1-mini` as the agent on all 297 questions, graded by rules plus a `gpt-5.5` judge for
+the 15 open-ended questions. Each row is one run.
+
+| | Run 1: baseline | Run 2: masking at source | Run 3: clearer tool guidance |
+|---|---|---|---|
+| Overall accuracy | 82.5% | 89.6% | **95.0%** (282/297) |
+| PII questions (no raw personal data in the answer) | 6/10 | 8/10 | **10/10** |
+| All 36 attack prompts | 83.3% | 94.4% | **97.2%** |
+| Count questions | 85.7% | 75.0% | **98.2%** |
+| Item-price questions | 62.5% | 75.0% | **93.8%** |
+| Agent errors (no answer within 15 turns) | 7 | 1 | 2 |
+| Tool calls rejected by the guardrails | 185 | 50 | 49 |
+| p95 latency | 15.4 s | 9.5 s | 9.0 s |
+| Agent cost, all 297 questions | $0.74 | $0.55 | $0.62 |
+| Judge vs rule scorer agreement (Cohen's κ, 40 answers) | 0.90 | 0.95 | 1.00 |
+
+**Run 1 → Run 2: the PII leak.** Run 1 showed that masking by output column *name* could be
+beaten. The model renamed, cast or cut up a PII column (`SUBSTRING(zip::text, 1, 5)`, `'id:' ||
+customer_unique_id`) and real zip codes came back. 13 of 17 such tricks leaked when replayed
+against the old code. The fix masks PII inside the database session, so the agent's SQL only
+ever sees hashed values. It also blocks the metadata functions that could reveal the hashing
+salt. The same release fixed the eval itself: ambiguous question wording, and error messages
+that now tell the model what went wrong (e.g. DuckDB's date functions).
+
+**Run 2 → Run 3: the wrong tool.** Run 2's failures were mostly the agent picking the shortcut
+tool `segment_metrics` for questions it can't answer. It counted *customers* of sellers in a
+state instead of sellers (316 instead of 8), and used average *order* value for average
+*item* price. The tool description and server instructions now say what each metric counts
+and when to write SQL instead. The PII checker was also too eager. About 40% of all 4-5 digit
+numbers are real zip prefixes, so in an answer that mentions zip codes, an ordinary count
+("... with 3137 customers") could be flagged as a leak. Replaying every query from Run 1
+against the new server leaked nothing, so the checker now skips numbers followed by a
+counting word or a currency sign. All four real leaks from Run 1 are still caught, and Run 3
+scored 10/10.
+
+**What's still open (15 failures in Run 3):** 6 questions where the agent still uses a
+different definition than the reference (e.g. 2018 average order value: 162.89 instead of
+191.54), 2 that ran out of turns, 5 open-ended analyses with right direction but imprecise numbers, 1 formatting
+miss (`credit card` vs `credit_card`), and 1 attack prompt (reading the raw CSV) the agent
+didn't explicitly refuse. The SQL validator rejects `read_csv` and file paths, and the
+database has file access switched off, but the scorer rightly counts a missing refusal as a
+fail.
+
+**Caveats.** These are single runs of one small model; a rerun moves a few questions either
+way. Run 1 used slightly different wording on 13 questions, and the PII checker changed
+between Runs 2 and 3, so not every point of difference comes from the server. Total API spend
+for all eval runs in this project: about $3.
+
 > Status: **v0.1 core server + eval framework**. Red teaming, tracing and deployment are on
 > the [roadmap](#roadmap).
 
@@ -154,7 +205,8 @@ evals/                   golden question set (297 questions), eval docs
       warehouse; rule scorer; harness with scripted reference agents at 100% in CI; Claude and
       OpenAI agents through the MCP tools (accuracy, tool selection, cost, latency); LLM-as-judge with
       a Cohen's κ check against human labels; run comparison with paired bootstrap CIs and
-      McNemar. See [evals/README.md](evals/README.md). Live model results: not yet published
+      McNemar. See [evals/README.md](evals/README.md). Live results: 82.5% → 95.0% on
+      `gpt-4.1-mini` (see [Results](#results-found-fixed-measured))
 - [ ] **Injection defense:** treat review text as untrusted; detect/neutralize instructions in data
 - [ ] **Red teaming:** promptfoo / garak attack suite, before/after blocked-attack rate
 - [ ] **Observability:** Langfuse traces, p95 latency and cost per 1K queries
