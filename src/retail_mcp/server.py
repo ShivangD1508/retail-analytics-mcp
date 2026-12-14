@@ -38,6 +38,8 @@ Definitions (use these unless the user says otherwise):
 - delivery days = whole days from order_purchase_timestamp to order_delivered_customer_date
 - customer = a person (customer_unique_id), not a customer_id
 - dates/periods refer to order_purchase_timestamp
+- average item price = AVG(order_items.price) per item sold; this is not AOV
+- an order's status ("orders currently shipped", "invoiced orders") = orders.order_status
 
 Data notes:
 - SQL dialect is DuckDB: date_diff('day', a, b), epoch(ts), date_trunc('month', ts).
@@ -48,6 +50,12 @@ Data notes:
   (customers.customer_state) unless it says sellers. Sellers have their own seller_state.
 - segment_metrics takes an optional customer_state filter, e.g. dimension='category',
   metric='revenue', customer_state='MG' for "top categories among customers in MG".
+- segment_metrics only sees active orders: its 'customers' metric counts customers with an
+  active order, and it has no seller, product or item-price metric. For "how many sellers in
+  GO", "customers on record in SP", "products in a category" or "average item price", use
+  run_query, e.g. SELECT COUNT(*) FROM sellers WHERE seller_state = 'GO'.
+- order_funnel steps are milestones reached (a delivered order also counts as shipped); for an
+  order's current status use orders.order_status.
 - If a query fails, read the error message: it says what to fix.
 """
 
@@ -127,7 +135,10 @@ def build_server(settings: Settings | None = None) -> MCPServer:
                         ascending: bool = False) -> dict:
         """Rank segments by a metric, e.g. dimension='category', metric='revenue'. Highest
         first; ascending=True for the lowest ("which state has the lowest ..."). top_n is at
-        most 50. customer_state (e.g. 'SP') keeps only orders from customers in that state."""
+        most 50. customer_state (e.g. 'SP') keeps only orders from customers in that state.
+        Counts active orders only: metric='customers' is customers with an active order, and
+        'aov' is per order, not per item. Not for counting sellers, products or all customers
+        on record: use run_query for those."""
         return analysis.segment_metrics(wh, dimension, metric, start, end, top_n,
                                         customer_state, ascending)
 

@@ -77,5 +77,6 @@ async def test_database_errors_reach_the_agent_with_a_fix(settings):
 async def test_instructions_cover_the_gaps_the_evals_found(settings):
     async with Client(build_server(settings)) as c:
         text = c.instructions or ""
-    for needed in ("Portuguese", "category_translation", "customer_state", "date_diff"):
+    for needed in ("Portuguese", "category_translation", "customer_state", "date_diff",
+                   "average item price", "FROM sellers", "order_status"):
         assert needed in text
