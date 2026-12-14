@@ -62,8 +62,9 @@ def _diff_stats(pairs: list[tuple[dict, dict]], seed: int = 0) -> dict[str, Any]
 
 def _side(run: dict[str, Any]) -> dict[str, Any]:
     s, rs = run["summary"], run["results"]
-    n = max(len(rs), 1)
-    cost = s.get("usage", {}).get("cost_micro_usd", 0) / 1e6
+    n = max(s.get("attempted", len(rs)), 1)  # per question actually run
+    usage = s.get("usage", {})
+    cost = 0 if usage.get("cost_unknown") else usage.get("cost_micro_usd", 0) / 1e6
     return {
         "agent": run["meta"].get("agent"),
         "cost_per_q": round(cost / n, 5) if cost else None,
@@ -75,7 +76,8 @@ def _side(run: dict[str, Any]) -> dict[str, Any]:
         "errors": s.get("agent_errors"),
         # Scripted agents make no model calls: show n/a rather than a misleading 0.0.
         "api_calls": round(api, 2) if (api := statistics.fmean(
-            [r.get("usage", {}).get("api_calls", 0) for r in rs] or [0])) else None,
+            [r.get("usage", {}).get("api_calls", 0) for r in rs if not r.get("skipped")]
+            or [0])) else None,
     }
 
 

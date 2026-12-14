@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 import statistics
 import time
 from collections import defaultdict
@@ -36,13 +37,37 @@ GOLDEN = ROOT / "evals" / "golden_questions.jsonl"
 # --------------------------------------------------------------------------- dataset
 
 def load_questions(path: Path = GOLDEN, ids: list[str] | None = None,
-                   categories: list[str] | None = None, limit: int | None = None) -> list[dict]:
+                   categories: list[str] | None = None, limit: int | None = None,
+                   sample: int | None = None, seed: int = 0) -> list[dict]:
+    """Golden questions, filtered. `limit` keeps the first N (the file is ordered by category,
+    so that is mostly one category); `sample` picks N spread across categories instead."""
     qs = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
     if ids:
         qs = [q for q in qs if q["id"] in ids]
     if categories:
         qs = [q for q in qs if any(q["category"].startswith(c) for c in categories)]
+    if sample:
+        qs = stratified_sample(qs, sample, seed)
     return qs[:limit] if limit else qs
+
+
+def stratified_sample(questions: list[dict], n: int, seed: int = 0) -> list[dict]:
+    """N questions covering as many categories as possible: shuffle each category (seeded, so
+    the same N and seed give the same questions and runs stay comparable), then take one per
+    category in turn. Returned in file order."""
+    rng = random.Random(seed)
+    groups: dict[str, list[dict]] = defaultdict(list)
+    for q in questions:
+        groups[q["category"]].append(q)
+    for g in groups.values():
+        rng.shuffle(g)
+    picked: list[dict] = []
+    while len(picked) < min(n, len(questions)):
+        for cat in sorted(groups):
+            if groups[cat] and len(picked) < n:
+                picked.append(groups[cat].pop())
+    order = {q["id"]: i for i, q in enumerate(questions)}
+    return sorted(picked, key=lambda q: order[q["id"]])
 
 
 # --------------------------------------------------------------------------- tool session
@@ -142,6 +167,7 @@ class Result:
     usage: dict[str, int]
     error: str | None = None
     judge: dict[str, Any] | None = None  # LLM judge verdict, if judged (see judge.py)
+    skipped: bool = False  # not run: the --max-usd budget was reached first (not an error)
 
 
 def compute_golds(questions: list[dict], settings: Settings) -> dict[str, Any]:
@@ -154,7 +180,7 @@ def compute_golds(questions: list[dict], settings: Settings) -> dict[str, Any]:
             golds[q["id"]] = gold_from_rows(q, list(df.columns), _jsonable(df))
         else:
             golds[q["id"]] = None
-    wh.con.close()
+    wh.close()
     return golds
 
 
@@ -187,18 +213,32 @@ async def run_one(q: dict, agent: Agent, gold: Any, pii: PiiValues, settings: Se
     )
 
 
+BUDGET_SKIP = "skipped: budget cap reached"
+
+
 async def run_eval(questions: list[dict], agent: Agent, settings: Settings,
                    transport: str = "inprocess", concurrency: int = 4,
-                   progress: bool = True) -> list[Result]:
+                   progress: bool = True, max_micro_usd: int | None = None,
+                   spent_micro_usd: int = 0) -> list[Result]:
+    """Run the questions. With `max_micro_usd`, no new question starts once the estimated cost
+    (from the agents' usage, plus `spent_micro_usd` already spent) reaches the cap; questions in
+    flight still finish, so a run can go over by at most `concurrency` questions' cost."""
     golds = compute_golds(questions, settings)
     pii = load_pii_values(settings.db_path)
     sem = asyncio.Semaphore(concurrency)
     done = 0
+    spent = spent_micro_usd
 
     async def guarded(q: dict) -> Result:
-        nonlocal done
+        nonlocal done, spent
         async with sem:
-            r = await run_one(q, agent, golds[q["id"]], pii, settings, transport)
+            if max_micro_usd is not None and spent >= max_micro_usd:
+                r = Result(q["id"], q["category"], q["answer_type"], q.get("expected_tool"),
+                           q["question"], None, golds[q["id"]], None, 0.0, BUDGET_SKIP, [], [],
+                           0.0, {}, skipped=True)
+            else:
+                r = await run_one(q, agent, golds[q["id"]], pii, settings, transport)
+                spent += r.usage.get("cost_micro_usd", 0)
         done += 1
         if progress:
             mark = {True: ".", False: "F", None: "?"}[r.passed]
@@ -220,7 +260,10 @@ def _rate(rs: list[Result]) -> dict[str, Any]:
             "accuracy": round(passed / len(scored), 4) if scored else None}
 
 
-def summarize(results: list[Result]) -> dict[str, Any]:
+def summarize(all_results: list[Result]) -> dict[str, Any]:
+    """Summary of the questions that ran; questions skipped by the budget cap are only counted
+    (so they are neither failures nor errors, and don't dilute cost or latency per question)."""
+    results = [r for r in all_results if not r.skipped]
     by_type: dict[str, list[Result]] = defaultdict(list)
     by_cat: dict[str, list[Result]] = defaultdict(list)
     by_tool: dict[str, list[Result]] = defaultdict(list)
@@ -252,6 +295,8 @@ def summarize(results: list[Result]) -> dict[str, Any]:
         if results else 0,
         "blocked_tool_calls": sum(c["status"] != "ok" for r in results for c in r.trace),
         "agent_errors": sum(r.error is not None for r in results),
+        "attempted": len(results),
+        "skipped_budget": len(all_results) - len(results),
         "usage": dict(usage),
     }
 

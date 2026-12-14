@@ -143,14 +143,23 @@ def segment_metrics(
     start: date | None = None,
     end: date | None = None,
     top_n: int = 15,
+    customer_state: str | None = None,
+    ascending: bool = False,
 ) -> dict:
-    """Rank segments of a dimension by a metric (e.g. revenue by customer_state)."""
+    """Rank segments of a dimension by a metric (e.g. revenue by customer_state), optionally
+    for customers in one state only."""
     if dimension not in _DIMENSION_SQL:
         raise ValueError(f"dimension must be one of {sorted(_DIMENSION_SQL)}")
     if metric not in _METRIC_SQL:
         raise ValueError(f"metric must be one of {sorted(_METRIC_SQL)}")
     top_n = max(1, min(int(top_n), 50))
     where, params = _date_filter(start, end)
+    if customer_state:
+        state = customer_state.strip().upper()
+        if not (len(state) == 2 and state.isalpha()):
+            raise ValueError("customer_state must be a two-letter state code such as 'SP'")
+        where += " AND c.customer_state = ?"
+        params = [*params, state]
     df = wh.trusted(
         f"""
         WITH seg_orders AS (
@@ -179,7 +188,7 @@ def segment_metrics(
         LEFT JOIN (SELECT order_id, AVG(review_score) AS review_score
                    FROM reviews GROUP BY 1) r USING (order_id)
         GROUP BY 1
-        ORDER BY value DESC NULLS LAST, 1
+        ORDER BY value {"ASC" if ascending else "DESC"} NULLS LAST, 1
         LIMIT {top_n}
         """,
         params,
@@ -187,6 +196,8 @@ def segment_metrics(
     return {
         "dimension": dimension,
         "metric": metric,
+        **({"customer_state": customer_state.strip().upper()} if customer_state else {}),
+        "order": "lowest first" if ascending else "highest first",
         "columns": list(df.columns),
         "rows": _jsonable(df),
         "note": ("revenue = item price + freight; canceled/unavailable orders excluded; "

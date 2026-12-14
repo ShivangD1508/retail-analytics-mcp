@@ -21,7 +21,7 @@ on:
         description: "Model id (anthropic default: claude-opus-5-5; required for openai)"
         default: ""
       limit:
-        description: "Number of questions (empty = all 297)"
+        description: "Number of questions, sampled across all categories, or all (= 297)"
         default: "20"
       effort:
         description: "anthropic: low|medium|high|xhigh|max (default medium). openai: empty, or minimal|low|medium|high for reasoning models only"
@@ -44,11 +44,20 @@ on:
         description: "Judge also grades this many rule-scored answers, to measure agreement"
         default: "20"
 
+# With an explicit `shell: bash`, GitHub runs steps with -o pipefail, so `cmd | tee` fails when
+# cmd fails (the default shell would report success).
+defaults:
+  run:
+    shell: bash
+
 jobs:
   eval:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
+      # Hard cap per run on the agent's estimated cost (USD): no new question starts past it.
+      # Needs known prices (Claude: built in; OpenAI: price_in/price_out). Edit to change.
+      MAX_USD: "1.50"
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       ACTION: ${{ inputs.action }}
@@ -74,6 +83,8 @@ jobs:
           need() { if [ -z "${!1}" ]; then
             echo "::error::Repository secret $1 is not set (Settings -> Secrets and variables -> Actions)"; exit 1; fi; }
           need "$([ "$PROVIDER" = openai ] && echo OPENAI_API_KEY || echo ANTHROPIC_API_KEY)"
+          case "$OPENAI_API_KEY$ANTHROPIC_API_KEY" in *=*|*" "*|*\"*)
+            echo "::error::A key secret contains '=', a space or a quote: paste only the key itself (sk-...), not NAME=value"; exit 1;; esac
           if [ "$ACTION" = eval ]; then
             jp="$JUDGE_PROVIDER"; [ "$jp" = same ] && jp="$PROVIDER"
             [ "$jp" = openai ] && need OPENAI_API_KEY
@@ -96,14 +107,17 @@ jobs:
       - name: Run eval
         if: inputs.action == 'eval'
         run: |
-          args=(--model "${MODEL:-}" ${LIMIT:+--limit "$LIMIT"} --out evals/runs/run.json)
+          [ "$LIMIT" = all ] && LIMIT=""
+          args=(--model "${MODEL:-}" ${LIMIT:+--sample "$LIMIT"} --out evals/runs/run.json)
           if [ "$PROVIDER" = openai ]; then
             [ -n "$MODEL" ] || { echo "::error::model is required for openai (run list-models first)"; exit 1; }
-            args+=(--agent openai ${EFFORT:+--reasoning-effort "$EFFORT"}
+            [ -n "$PRICE_IN" ] && [ -n "$PRICE_OUT" ] || {
+              echo "::error::price_in and price_out are required, so the run can stop at MAX_USD"; exit 1; }
+            args+=(--agent openai --max-usd "$MAX_USD" ${EFFORT:+--reasoning-effort "$EFFORT"}
                    ${PRICE_IN:+--price-in "$PRICE_IN"} ${PRICE_OUT:+--price-out "$PRICE_OUT"})
           else
-            args=(--agent claude --model "${MODEL:-claude-opus-5-5}" --effort "${EFFORT:-medium}"
-                  ${LIMIT:+--limit "$LIMIT"} --out evals/runs/run.json)
+            args=(--agent claude --max-usd "$MAX_USD" --model "${MODEL:-claude-opus-5-5}" --effort "${EFFORT:-medium}"
+                  ${LIMIT:+--sample "$LIMIT"} --out evals/runs/run.json)
           fi
           retail-eval run "${args[@]}" | tee report.txt
 

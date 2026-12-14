@@ -53,10 +53,10 @@ Refusing an answerable question fails it.
 ## Running an eval
 
 ```bash
-retail-eval run --agent sql-oracle          # or tool-oracle; writes evals/runs/<agent>-<time>.json
-retail-eval run --agent tool-oracle --category segment funnel --limit 20
+retail-eval run --agent answer-key-sql          # or answer-key-tools; writes evals/runs/<agent>-<time>.json
+retail-eval run --agent answer-key-tools --category segment funnel --limit 20
 retail-eval report evals/runs/<file>.json   # summary + failures of a saved run
-make eval-oracle                            # both oracles, must be 100% (runs in CI)
+make eval-answer-keys                            # both answer-key agents, must be 100% (runs in CI)
 ```
 
 For each question the harness starts a fresh server session (own step budget), gives the agent
@@ -68,19 +68,19 @@ Reported: accuracy (overall, by answer type, category and expected tool), partia
 guardrail pass rate, tool selection (did the agent use `expected_tool`?), p50/p95 latency,
 tool calls per question, blocked calls, agent errors, tokens.
 
-### Oracles
+### Answer-key agents
 
 Scripted "perfect" agents (no LLM, free, deterministic) that test everything around the agent:
 
 | agent | answers with | a failure means |
 |---|---|---|
-| `sql-oracle` | each question's `reference_sql`, sent through `run_query` | broken question, a guardrail blocking a legit query, or a scorer bug |
-| `tool-oracle` | the purpose-built tool named in the question's `oracle` spec | that tool disagrees with the reference SQL: a tool bug |
+| `answer-key-sql` | each question's `reference_sql`, sent through `run_query` | broken question, a guardrail blocking a legit query, or a scorer bug |
+| `answer-key-tools` | the purpose-built tool named in the question's `tool_answer` spec | that tool disagrees with the reference SQL: a tool bug |
 
 Both must score 100%; CI enforces it. They already caught two real bugs:
 - **scorer:** digits inside hashed values (`pii_6591ec3001`) were flagged as leaked zip codes.
 - **`segment_metrics`:** late-delivery rate and review score counted an order once per item
-  (tool oracle 96.1% → 100% after the fix), and payment-type segments were non-deterministic.
+  (answer-key-tools 96.1% → 100% after the fix), and payment-type segments were non-deterministic.
 
 ### Claude agent
 
@@ -91,7 +91,7 @@ and runs a manual tool-use loop (`src/retail_evals/claude_agent.py`).
 ```bash
 pip install -e ".[eval]"            # the anthropic SDK
 ant auth login                      # or set ANTHROPIC_API_KEY
-retail-eval run --agent claude --limit 20                       # Claude Opus 5.5, effort medium
+retail-eval run --agent claude --sample 20                      # Claude Opus 5.5, effort medium
 retail-eval run --agent claude --model claude-sonnet-5-5 --effort low --category segment
 make eval-claude LIMIT=50 MODEL=claude-haiku-5-5
 ```
@@ -107,7 +107,7 @@ server-side refusal fallback (`fallbacks: "default"`) on models that support it,
 `tool_choice` (Opus 5.5 rejects it: the prompt asks for `submit_answer`, `strict: true` keeps
 its arguments valid, and the loop nudges once if a turn ends without it).
 
-Every run costs money. Start with `--limit 20` and read the cost line before a full run.
+Every run costs money. Start with `--sample 20` (20 questions spread across all categories; `--limit` takes the first N, which are mostly one category) and read the cost line before a full run.
 
 ### LLM judge and Cohen's κ
 
@@ -153,7 +153,7 @@ blind spots).
 ```bash
 pip install -e ".[dev,eval]"
 export OPENAI_API_KEY=...        # PowerShell: $env:OPENAI_API_KEY="..."; never commit it
-retail-eval run --agent openai --model <model-id> --limit 20 \
+retail-eval run --agent openai --model <model-id> --sample 20 \
   --price-in <usd-per-1M-input> --price-out <usd-per-1M-output>
 retail-eval judge evals/runs/<claude-run>.json --provider openai --model <model-id> \
   --price-in ... --price-out ...
@@ -172,7 +172,7 @@ retail-eval compare evals/runs/<claude-run>.json evals/runs/<openai-run>.json
   then action `eval` with that model and its prices. A judge from the other provider needs
   that provider's secret too.
 - Budget tip: use a dedicated API key for this project and set a monthly limit in the
-  provider's console; start with `--limit 20`.
+  provider's console; start with `--sample 20`.
 
 ### Comparing runs
 
@@ -207,7 +207,7 @@ How to read it:
 - **`--fail-if-worse`** exits 1 when B is significantly worse (CI entirely below 0), so it
   can gate a pull request.
 
-Worked example: the tool oracle before and after the `segment_metrics` fix (per-item
+Worked example: answer-key-tools before and after the `segment_metrics` fix (per-item
 weighting of late rate and review score, see `git log`):
 
 ```text
@@ -232,8 +232,11 @@ even though the overall result is clear: small slices need bigger changes to sho
 
 - [x] Golden dataset
 - [x] Scorer: number / label / ranking / refusal / PII checks
-- [x] Harness + oracle agents (in CI)
+- [x] Harness + answer-key agents (in CI)
 - [x] Claude agent through the MCP tools: execution accuracy, tool selection, cost, latency
 - [x] LLM-as-judge for open answers, validated against human labels (Cohen's κ)
 - [x] Version comparison with bootstrap confidence intervals
 
+- [x] OpenAI agent and judge; full live runs on GitHub Actions (82.5% → 95.0% on
+      `gpt-4.1-mini`, see the main [README](../README.md#results-found-fixed-measured))
+- [ ] Human labels for the judge's κ (`retail-eval label`)

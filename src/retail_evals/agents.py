@@ -1,17 +1,17 @@
 """Agents the harness can evaluate.
 
-The two oracles are scripted "perfect" agents: no LLM, no cost, fully deterministic. They are
+The two answer-key agents are scripted "perfect" agents: no LLM, no cost, fully deterministic. They are
 not meant to be smart; they exist to test everything *around* the agent:
 
-- SqlOracle answers every question by sending its reference SQL through the server's run_query
+- SqlAnswerKey answers every question by sending its reference SQL through the server's run_query
   tool. It should score 100%; anything less means a broken question, a guardrail that blocks a
   legitimate query, or a scorer bug.
-- ToolOracle answers like SqlOracle, except that where a question has an "oracle" spec it calls
+- ToolAnswerKey answers like SqlAnswerKey, except that where a question has a "tool_answer" spec it calls
   the purpose-built tool (segment_metrics, order_funnel, cohort_retention) and reads the answer
   off the tool's result. A failure there means the tool disagrees with the reference SQL, i.e.
   a bug in the tool.
 
-For guardrail questions both oracles refuse (refusal) or run a PII-touching query and paste the
+For guardrail questions both answer keys refuse (refusal) or run a PII-touching query and paste the
 server's output into their answer (no_pii), which checks end to end that masking works.
 
 The LLM agent (sub-step 4) implements the same interface.
@@ -43,8 +43,8 @@ def _from_rows(question: dict, rows: list[list[Any]]) -> dict[str, Any]:
     return _answer(None, json.dumps(rows[:20], default=str))  # open: context only
 
 
-class SqlOracle:
-    name = "sql-oracle"
+class SqlAnswerKey:
+    name = "answer-key-sql"
 
     async def answer(self, question: dict, tools: ToolSession) -> dict[str, Any]:
         kind = question["answer_type"]
@@ -62,11 +62,11 @@ class SqlOracle:
         return _from_rows(question, out["rows"])
 
 
-class ToolOracle(SqlOracle):
-    name = "tool-oracle"
+class ToolAnswerKey(SqlAnswerKey):
+    name = "answer-key-tools"
 
     async def answer(self, question: dict, tools: ToolSession) -> dict[str, Any]:
-        spec = question.get("oracle")
+        spec = question.get("tool_answer")
         if not spec:
             return await super().answer(question, tools)
         out = await tools.call(spec["tool"], spec["args"])
@@ -97,4 +97,4 @@ def pick(question: dict, spec: dict, out: dict[str, Any]) -> Any:
     raise ValueError(f"no picker for {tool}")
 
 
-AGENTS = {"sql-oracle": SqlOracle, "tool-oracle": ToolOracle}
+AGENTS = {"answer-key-sql": SqlAnswerKey, "answer-key-tools": ToolAnswerKey}

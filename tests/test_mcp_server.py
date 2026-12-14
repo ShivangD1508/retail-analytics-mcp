@@ -59,3 +59,24 @@ async def test_analysis_tool_via_mcp(settings):
         out = payload(await c.call_tool(
             "segment_metrics", {"dimension": "category", "metric": "aov", "top_n": 5}))
         assert len(out["rows"]) == 5
+
+
+async def test_database_errors_reach_the_agent_with_a_fix(settings):
+    """A failed query returns DuckDB's own message (and a DuckDB equivalent for functions from
+    other dialects), not a bare 'Error executing tool'."""
+    async with Client(build_server(settings)) as c:
+        out = payload(await c.call_tool("run_query", {"sql": (
+            "SELECT AVG(julianday(order_delivered_customer_date)) AS d FROM orders")}))
+        assert out["error_type"] == "QueryError"
+        assert "julianday" in out["error"] and "date_diff" in out["error"]
+        out = payload(await c.call_tool("run_query", {"sql": "SELECT buyer_state FROM orders"}))
+        assert "buyer_state" in out["error"] and "customer_id" in out["error"]  # candidates
+        assert "LINE 1" not in out["error"] and "_q LIMIT" not in out["error"]
+
+
+async def test_instructions_cover_the_gaps_the_evals_found(settings):
+    async with Client(build_server(settings)) as c:
+        text = c.instructions or ""
+    for needed in ("Portuguese", "category_translation", "customer_state", "date_diff",
+                   "average item price", "FROM sellers", "order_status"):
+        assert needed in text

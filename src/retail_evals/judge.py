@@ -19,7 +19,7 @@ import json
 import random
 from typing import Any
 
-from .claude_agent import DEFAULT_MODEL, FALLBACK_BETA, FALLBACK_MODELS, _cost_micro_usd
+from .claude_agent import DEFAULT_MODEL, FALLBACK_BETA, FALLBACK_MODELS, _set_cost
 
 SYSTEM = """\
 You grade an AI data analyst's answer to a business question about an e-commerce marketplace.
@@ -96,7 +96,7 @@ class Judge:
         usage = {k: getattr(u, k, None) or 0 for k in (
             "input_tokens", "output_tokens", "cache_creation_input_tokens",
             "cache_read_input_tokens")}
-        usage["cost_micro_usd"] = _cost_micro_usd(self.model, usage)
+        _set_cost(usage, self.model)
         out = {"model": self.model, "usage": usage, "verdict": None, "rationale": ""}
         if response.stop_reason == "refusal":
             out["rationale"] = "judge declined (safety)"

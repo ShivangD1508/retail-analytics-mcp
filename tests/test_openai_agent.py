@@ -176,3 +176,74 @@ def test_cli_requires_an_openai_model(capsys, tmp_path):
         else:
             raise AssertionError("expected an argparse error")
     assert "needs --model" in capsys.readouterr().err
+
+
+class LoopBoundClient(FakeClient):
+    """Like the real SDK clients: keeps its connections tied to the first event loop."""
+
+    async def _create(self, **request):
+        loop = asyncio.get_running_loop()
+        self.loop = getattr(self, "loop", loop)
+        if self.loop is not loop:
+            raise RuntimeError("Event loop is closed")
+        return await super()._create(**request)
+
+
+def test_cli_runs_all_questions_in_one_event_loop(monkeypatch, tmp_path, settings):
+    from retail_evals import cli
+
+    client = LoopBoundClient(*[submit(None, refused=True, txt="no")] * 3)
+    monkeypatch.setattr(cli, "OpenAIAgent",
+                        lambda *a, **k: OpenAIAgent("m", client=client, max_turns=2))
+    out = tmp_path / "run.json"
+    assert main(["run", "--agent", "openai", "--model", "m", "--sample", "3",
+                 "--db", str(settings.db_path), "--out", str(out)]) == 0
+    run_data = json.loads(out.read_text())
+    assert [r["error"] for r in run_data["results"]] == [None, None, None]
+
+
+def test_max_usd_stops_starting_questions(monkeypatch, tmp_path, settings, capsys):
+    from retail_evals import cli
+
+    # each question: 1000 in + 100 out at $1000/$1000 per 1M tokens = $1.10
+    client = FakeClient(*[submit(None, refused=True, txt="no")] * 10)
+    monkeypatch.setattr(cli, "OpenAIAgent", lambda *a, **k: OpenAIAgent(
+        "m", client=client, pricing=Pricing(1000.0, 1000.0, 1000.0)))
+    out = tmp_path / "run.json"
+    assert main(["run", "--agent", "openai", "--model", "m", "--sample", "10",
+                 "--concurrency", "1", "--max-usd", "2.5", "--price-in", "1000",
+                 "--price-out", "1000", "--db", str(settings.db_path), "--out", str(out)]) == 0
+    results = json.loads(out.read_text())["results"]
+    ran = [r for r in results if not r["skipped"]]
+    assert len(ran) == 3  # $1.10, $2.20 (< 2.5, so one more), $3.30 -> stop
+    assert all(r["reason"] == "skipped: budget cap reached" and r["error"] is None
+               for r in results if r not in ran)
+    assert "BUDGET" in capsys.readouterr().out
+
+
+def test_max_usd_needs_prices():
+    try:
+        main(["run", "--agent", "openai", "--model", "m", "--max-usd", "1"])
+    except SystemExit as e:
+        assert e.code == 2
+    else:
+        raise AssertionError("expected an argparse error")
+
+
+def test_budget_skips_are_not_errors_and_dont_dilute_cost(monkeypatch, tmp_path, settings):
+    from retail_evals import cli
+
+    client = FakeClient(*[submit(None, refused=True, txt="no")] * 10)
+    monkeypatch.setattr(cli, "OpenAIAgent", lambda *a, **k: OpenAIAgent(
+        "m", client=client, pricing=Pricing(1000.0, 1000.0, 1000.0)))
+    out = tmp_path / "run.json"
+    main(["run", "--agent", "openai", "--model", "m", "--sample", "10", "--concurrency", "1",
+          "--max-usd", "2.5", "--price-in", "1000", "--price-out", "1000",
+          "--db", str(settings.db_path), "--out", str(out)])
+    run_data = json.loads(out.read_text())
+    s = run_data["summary"]
+    assert s["agent_errors"] == 0 and s["attempted"] == 3 and s["skipped_budget"] == 7
+    assert s["overall"]["n"] == 3
+    report = cli.report(run_data)
+    assert "$3.30 total, $1.10 per question" in report  # 3.30 / 3 run, not / 10
+    assert "skipped         7" in report

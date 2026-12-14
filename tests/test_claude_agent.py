@@ -130,3 +130,20 @@ def test_gives_up_after_max_turns(settings):
     [r] = run([question("number")], ClaudeAgent(client=FakeClient(*loop), max_turns=3), settings)
     assert r.passed is False and "no answer after 3 turns" in r.error
     assert r.usage["api_calls"] == 3 and r.usage["cost_micro_usd"] > 0
+
+
+def test_unpriced_model_reports_unknown_cost_not_opus_prices(settings):
+    q = question("number")
+    [r] = run([q], ClaudeAgent(model="claude-some-new-model", client=FakeClient(submit(1))),
+              settings)
+    assert r.usage["cost_unknown"] == 1 and "cost_micro_usd" not in r.usage
+
+
+def test_max_usd_refuses_an_unpriced_claude_model():
+    import pytest
+
+    from retail_evals.cli import main
+
+    with pytest.raises(SystemExit) as e:
+        main(["run", "--agent", "claude", "--model", "claude-some-new-model", "--max-usd", "1"])
+    assert e.value.code == 2
