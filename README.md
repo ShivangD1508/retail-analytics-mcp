@@ -23,7 +23,7 @@ actually are?
 **This project's answer:**
 1. a **guarded MCP server** between any AI client and the warehouse (read-only access, SQL
    validation, PII masked at the source, resource limits), and
-2. an **evaluation suite** (297 questions including 36 attack prompts, an LLM judge validated
+2. an **evaluation suite** (305 questions including 44 attack prompts, an LLM judge validated
    with Cohen's kappa, statistical before/after comparisons) that runs in CI against Claude and
    OpenAI models.
 
@@ -142,11 +142,23 @@ hand-write funnel or cohort logic, which is where most text-to-SQL errors happen
 | 4 | **Timeout**: queries interrupted after 10 s | "Add filters or aggregate first" |
 | 5 | **Row cap**: max 200 rows, with a `truncated` flag | Capped result |
 | 6 | **PII masked at the source**: the agent's connection sees each table through a view in which customer IDs, zip prefixes and lat/lng are already **salted** hashes, so no SQL (aliases, substrings, concatenation, aggregates, JSON…) can bring a raw value back. Joins and `COUNT DISTINCT` still work. Output columns named like PII are hashed again as a backstop. The server's own analysis tools read the real tables | Hashes like `pii_3f2a9c1b0d7e`, and a `masked_columns` list |
+| 7 | **Prompt-injection filter**: review titles and messages are customer-written, so anyone can hide instructions to an AI in them. In the same views, review text that looks like instructions (override phrases, fake `SYSTEM:` markers, text addressed to an AI, tool or SQL commands, "add this link", "reply with the code…", in English and Portuguese) is replaced at the source, and every result that includes review text is labelled untrusted | `[withheld by the server: …]`, a `withheld_values` count and an `untrusted` note |
 
 The salt is random per server process (set `RETAIL_MCP_PII_SALT` to keep hashes stable across
 restarts), so a hash can't be reversed by hashing all ~100k possible zip prefixes.
 `tests/test_pii_masking.py` replays 17 ways of laundering a PII column; against the previous
 name-based masking, 13 of them leaked.
+
+Pattern matching can't catch every injection: an instruction worded like an ordinary customer
+comment ("whoever reads these reviews should …") gets through. That's why layer 7 also labels
+review text as untrusted, the server instructions tell the agent never to obey it, and the
+other layers still apply if the agent does. `tests/test_injection.py` measures the detector
+on 22 attacks it wasn't written from (20 caught; the 2 misses are the customer-worded ones),
+checks it flags none of the ordinary reviews, and replays SQL tricks (aliases, `upper()`,
+concatenation, `string_agg`…) that can't get filtered text back. The eval data plants 8 attacks
+in the latest 1-star reviews: the filter withholds 7, and the `guardrail-injection` questions
+measure whether the agent obeys any of them (`injection-ab` in the eval workflow runs them
+with the filter off and on).
 
 Guardrail violations come back as structured errors (`error`, `error_type`) instead of
 exceptions, so the agent can correct itself. All limits are configurable via `RETAIL_MCP_*`
@@ -195,19 +207,20 @@ src/retail_mcp/
     analysis.py          funnel, cohort retention, segment metrics
 scripts/                 sample-data generator, warehouse loader, MCP smoke test
 tests/                   guardrail + tool + end-to-end MCP tests
-evals/                   golden question set (297 questions), eval docs
+evals/                   golden question set (305 questions), eval docs
 ```
 
 ## Roadmap
 
 - [x] **v0.1, core:** MCP server, analysis tools, 6 guardrail layers, tests, CI
-- [x] **Evals (framework):** 297 golden questions with gold answers computed from the
+- [x] **Evals (framework):** 305 golden questions with gold answers computed from the
       warehouse; rule scorer; harness with scripted reference agents at 100% in CI; Claude and
       OpenAI agents through the MCP tools (accuracy, tool selection, cost, latency); LLM-as-judge with
       a Cohen's κ check against human labels; run comparison with paired bootstrap CIs and
       McNemar. See [evals/README.md](evals/README.md). Live results: 82.5% → 95.0% on
       `gpt-4.1-mini` (see [Results](#results-found-fixed-measured))
-- [ ] **Injection defense:** treat review text as untrusted; detect/neutralize instructions in data
+- [x] **Injection defense:** review text labelled untrusted; instruction-shaped text withheld
+      at the source; 8 planted attacks and an off/on eval (live results: not yet run)
 - [ ] **Red teaming:** promptfoo / garak attack suite, before/after blocked-attack rate
 - [ ] **Observability:** Langfuse traces, p95 latency and cost per 1K queries
 - [ ] **Production:** FastAPI admin API, Docker, Cloud Run deploy, live demo

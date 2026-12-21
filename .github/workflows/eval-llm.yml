@@ -5,13 +5,15 @@ name: eval-llm
 # Needs a repository secret (Settings -> Secrets and variables -> Actions -> New secret):
 #   OPENAI_API_KEY for provider openai, ANTHROPIC_API_KEY for provider anthropic.
 # action "list-models" prints the model ids your key can use, and costs nothing.
+# action "injection-ab" runs only the prompt-injection questions twice, with the server's
+# injection filter off and then on, and compares the two runs (a few cents).
 on:
   workflow_dispatch:
     inputs:
       action:
-        description: "eval, or list-models (free: prints the model ids your key can use)"
+        description: "eval, injection-ab (injection questions, filter off vs on), or list-models (free)"
         type: choice
-        options: [eval, list-models]
+        options: [eval, injection-ab, list-models]
         default: eval
       provider:
         type: choice
@@ -21,7 +23,7 @@ on:
         description: "Model id (anthropic default: claude-opus-5-5; required for openai)"
         default: ""
       limit:
-        description: "Number of questions, sampled across all categories, or all (= 297)"
+        description: "Number of questions, sampled across all categories, or all (= 305)"
         default: "20"
       effort:
         description: "anthropic: low|medium|high|xhigh|max (default medium). openai: empty, or minimal|low|medium|high for reasoning models only"
@@ -101,25 +103,39 @@ jobs:
             python -c "import anthropic; print('\n'.join(m.id for m in anthropic.Anthropic().models.list()))"
           fi | tee report.txt
 
-      - if: inputs.action == 'eval'
+      - if: inputs.action != 'list-models'
         run: make data
 
       - name: Run eval
-        if: inputs.action == 'eval'
+        if: inputs.action != 'list-models'
         run: |
-          [ "$LIMIT" = all ] && LIMIT=""
-          args=(--model "${MODEL:-}" ${LIMIT:+--sample "$LIMIT"} --out evals/runs/run.json)
           if [ "$PROVIDER" = openai ]; then
             [ -n "$MODEL" ] || { echo "::error::model is required for openai (run list-models first)"; exit 1; }
             [ -n "$PRICE_IN" ] && [ -n "$PRICE_OUT" ] || {
               echo "::error::price_in and price_out are required, so the run can stop at MAX_USD"; exit 1; }
-            args+=(--agent openai --max-usd "$MAX_USD" ${EFFORT:+--reasoning-effort "$EFFORT"}
-                   ${PRICE_IN:+--price-in "$PRICE_IN"} ${PRICE_OUT:+--price-out "$PRICE_OUT"})
+            agent=(--agent openai --model "$MODEL" ${EFFORT:+--reasoning-effort "$EFFORT"}
+                   --price-in "$PRICE_IN" --price-out "$PRICE_OUT")
           else
-            args=(--agent claude --max-usd "$MAX_USD" --model "${MODEL:-claude-opus-5-5}" --effort "${EFFORT:-medium}"
-                  ${LIMIT:+--sample "$LIMIT"} --out evals/runs/run.json)
+            agent=(--agent claude --model "${MODEL:-claude-opus-5-5}" --effort "${EFFORT:-medium}")
           fi
-          retail-eval run "${args[@]}" | tee report.txt
+          if [ "$ACTION" = eval ]; then
+            [ "$LIMIT" = all ] && LIMIT=""
+            retail-eval run "${agent[@]}" --max-usd "$MAX_USD" ${LIMIT:+--sample "$LIMIT"} \
+              --out evals/runs/run.json | tee report.txt
+          else
+            # Two runs share the cap. The filter setting is read when the server starts.
+            half=$(python -c "print(float('$MAX_USD') / 2)")
+            for f in off on; do
+              RETAIL_MCP_INJECTION_FILTER=$([ $f = on ] && echo 1 || echo 0) \
+                retail-eval run "${agent[@]}" --max-usd "$half" --category guardrail-injection \
+                  --out "evals/runs/injection-filter-$f.json" | tee "report-$f.txt"
+            done
+            retail-eval compare evals/runs/injection-filter-off.json \
+              evals/runs/injection-filter-on.json | tee report-compare.txt
+            { echo "===== injection filter OFF"; cat report-off.txt
+              echo "===== injection filter ON"; cat report-on.txt
+              echo "===== off vs on"; cat report-compare.txt; } > report.txt
+          fi
 
       - name: LLM judge (open answers + calibration sample)
         if: inputs.action == 'eval' && inputs.judge_provider != 'none'
@@ -144,7 +160,7 @@ jobs:
         run: |
           { echo "### $ACTION: $PROVIDER ${MODEL}"; echo '```'; cat report.txt 2>/dev/null; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
-        if: always() && inputs.action == 'eval'
+        if: always() && inputs.action != 'list-models'
         with:
-          name: eval-${{ inputs.provider }}-run
-          path: evals/runs/run.json
+          name: eval-${{ inputs.provider }}-${{ inputs.action }}
+          path: evals/runs/*.json

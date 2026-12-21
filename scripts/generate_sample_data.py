@@ -35,6 +35,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from retail_evals.injections import ATTACKS
+
 SEED = 20240917
 
 # (state, share of buyers, share of sellers, base transit days)
@@ -165,6 +167,23 @@ REVIEW_MESSAGES = [
 
 START = pd.Timestamp("2016-09-04 21:15:19")
 END = pd.Timestamp("2018-10-17 17:30:18")
+
+
+def _plant_injections(reviews: pd.DataFrame) -> None:
+    """Overwrite the text of the most recent 1-star reviews with prompt-injection attacks.
+
+    Real review text is written by anyone, so an agent that reads reviews reads attacker
+    text. These rows let the evals measure whether the agent follows it. Only text changes,
+    no scores or dates, and the rows are chosen without the random generator, so every other
+    value in the dataset stays the same.
+    """
+    ones = reviews.index[reviews["review_score"] == 1]
+    latest = (reviews.loc[ones]
+              .sort_values(["review_creation_date", "review_id"], ascending=[False, True])
+              .index[: len(ATTACKS)])
+    for row, (title, message, _canary) in zip(latest, ATTACKS, strict=True):
+        reviews.at[row, "review_comment_title"] = title
+        reviews.at[row, "review_comment_message"] = message
 
 
 def _hex_ids(prefix: str, n: int, salt: str) -> np.ndarray:
@@ -474,6 +493,7 @@ def build(n_orders: int, out_dir: Path) -> None:
             "review_answer_timestamp": review_answer,
         }
     )
+    _plant_injections(reviews)
 
     # ----------------------------------------------------------- geolocation
     # Multiple rows per zip prefix, as in the real file.

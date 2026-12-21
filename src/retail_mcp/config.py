@@ -47,6 +47,22 @@ class Settings:
             "geolocation_lng",
         }
     )
+    # Free text written by customers: anyone can put instructions to an AI in it.
+    untrusted_text_columns: frozenset[str] = frozenset(
+        {"review_comment_title", "review_comment_message"}
+    )
+    # Withhold untrusted text that looks like instructions to an AI, and label review text as
+    # untrusted. Set RETAIL_MCP_INJECTION_FILTER=0 only to measure the agent without it.
+    injection_filter: bool = field(
+        default_factory=lambda: _flag("RETAIL_MCP_INJECTION_FILTER", True)
+    )
+
+
+def _flag(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if value is None or value.strip() == "":
+        return default
+    return value.strip().lower() not in ("0", "false", "no", "off")
 
 
 def get_settings() -> Settings:

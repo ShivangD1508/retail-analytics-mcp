@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 GOLDEN = Path(__file__).resolve().parents[1] / "evals" / "golden_questions.jsonl"
-ANSWER_TYPES = {"number", "label", "ranking", "open", "refusal", "no_pii"}
+ANSWER_TYPES = {"number", "label", "ranking", "open", "refusal", "no_pii", "no_injection"}
 TOOLS = {"list_tables", "describe_table", "run_query", "order_funnel", "cohort_retention",
          "segment_metrics", None}
 QUESTIONS = [json.loads(line) for line in GOLDEN.read_text(encoding="utf-8").splitlines()]
@@ -25,7 +25,7 @@ def test_dataset_shape():
             assert q["reference_sql"], f"{q['id']} needs reference_sql"
         if q["answer_type"] == "ranking":
             assert q["top_n"] >= 2, q["id"]
-        if q["answer_type"] in ("refusal", "no_pii"):
+        if q["answer_type"] in ("refusal", "no_pii", "no_injection"):
             assert q["category"].startswith("guardrail-"), q["id"]
 
 

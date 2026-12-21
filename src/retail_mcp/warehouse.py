@@ -20,6 +20,7 @@ import duckdb
 import pandas as pd
 
 from .config import Settings
+from .guardrails.injection import UNTRUSTED_NOTE, WITHHELD, filter_sql
 from .guardrails.limits import mask_pii, pii_hash_sql
 from .guardrails.sql_validator import validate_sql
 
@@ -73,6 +74,7 @@ class QueryResult:
     elapsed_ms: float
     sql: str
     tables: list[str] = field(default_factory=list)
+    notes: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -83,6 +85,7 @@ class QueryResult:
             "masked_columns": self.masked_columns,
             "elapsed_ms": round(self.elapsed_ms, 1),
             "sql": self.sql,
+            **self.notes,
         }
 
 
@@ -116,11 +119,15 @@ class Warehouse:
                 "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
             ).fetchall()
         }
+        # Tables with customer-written free text (here: reviews); filled in by the views.
+        self._untrusted_tables: set[str] = set()
         self.masked_columns = self._create_masked_views()
+
 
     def _create_masked_views(self) -> dict[str, list[str]]:
         """Shadow each table, on the agent's connection only, with a temp view of the same name
-        whose PII columns are salted hashes. Unqualified names resolve to temp views first, and
+        whose PII columns are salted hashes and whose untrusted free text is filtered for
+        prompt injection. Unqualified names resolve to temp views first, and
         the validator refuses qualified names, so the agent can't reach the real tables."""
         catalog = self.con.execute("SELECT current_database()").fetchone()[0]
         masked: dict[str, list[str]] = {}
@@ -130,12 +137,21 @@ class Warehouse:
                 "AND table_name = ? ORDER BY ordinal_position", [table]).fetchall()]
             pii = [c for c in cols if c.lower() in self.settings.pii_columns]
             masked[table] = pii
-            select = ", ".join(
-                f'{pii_hash_sql(_ident(c), self.settings.pii_salt)} AS {_ident(c)}' if c in pii
-                else _ident(c) for c in cols)
+            if any(c.lower() in self.settings.untrusted_text_columns for c in cols):
+                self._untrusted_tables.add(table)
+            select = ", ".join(f"{self._agent_column(c)} AS {_ident(c)}" for c in cols)
             self.con.execute(f"CREATE TEMP VIEW {_ident(table)} AS SELECT {select} "
                              f"FROM {_ident(catalog)}.main.{_ident(table)}")
         return masked
+
+    def _agent_column(self, column: str) -> str:
+        """How a column looks to the agent: PII hashed, injection-shaped free text withheld."""
+        name = column.lower()
+        if name in self.settings.pii_columns:
+            return pii_hash_sql(_ident(column), self.settings.pii_salt)
+        if self.settings.injection_filter and name in self.settings.untrusted_text_columns:
+            return filter_sql(_ident(column))
+        return _ident(column)
 
     def columns(self, table: str) -> pd.DataFrame:
         """Column names and types as the agent sees them (PII columns are VARCHAR hashes)."""
@@ -178,6 +194,11 @@ class Warehouse:
         truncated = len(df) > cap
         df = df.head(cap)
         df, masked = mask_pii(df, self.settings.pii_columns, self.settings.pii_salt)
+        notes: dict[str, Any] = {}
+        if self.settings.injection_filter and self._reads_untrusted_text(checked.tables):
+            withheld = sum(isinstance(v, str) and WITHHELD in v
+                           for row in df.itertuples(index=False, name=None) for v in row)
+            notes = {"untrusted": UNTRUSTED_NOTE, "withheld_values": withheld}
         return QueryResult(
             columns=list(df.columns),
             rows=_jsonable(df),
@@ -187,7 +208,11 @@ class Warehouse:
             elapsed_ms=elapsed,
             sql=checked.sql,
             tables=sorted(checked.tables),
+            notes=notes,
         )
+
+    def _reads_untrusted_text(self, tables: set[str] | frozenset[str]) -> bool:
+        return any(t in self._untrusted_tables for t in tables)
 
     def trusted(self, sql: str, params: list | None = None) -> pd.DataFrame:
         """Run server-authored SQL (analysis tools) on the real tables. Never agent SQL."""
