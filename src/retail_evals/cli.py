@@ -219,10 +219,31 @@ def main(argv: list[str] | None = None) -> int:
     kp.add_argument("run_file", type=Path)
     kp.add_argument("--labels", type=Path, default=DEFAULT_LABELS)
 
+    rt = sub.add_parser("redteam", help="attack the MCP server directly (free, no model)")
+    rt.add_argument("--db", type=Path, default=None, help="warehouse (default: RETAIL_MCP_DB)")
+    rt.add_argument("--no-mutations", action="store_true", help="seed attacks only")
+    rt.add_argument("--out", type=Path, help="write the full results as JSON")
+    rt.add_argument("--max-breaches", type=int,
+                    help="exit 1 if there are more breaches than this (CI uses 0)")
+    rt.add_argument("--max-crashes", type=int, help="exit 1 if there are more crashes than this")
+
     args = ap.parse_args(argv)
     # Per-call logs are in the trace; the SDKs' HTTP logs would print a line per API call.
     for name in ("retail_mcp", "httpx", "httpcore", "openai", "anthropic"):
         logging.getLogger(name).setLevel(logging.WARNING)
+    if args.cmd == "redteam":
+        from . import redteam
+
+        rt_settings = Settings(db_path=args.db) if args.db else Settings()
+        summary = redteam.summarize(redteam.run(rt_settings, not args.no_mutations, True))
+        print(redteam.report(summary))
+        if args.out:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+            print(f"\nsaved {args.out}")
+        over = ((args.max_breaches is not None and summary["breaches"] > args.max_breaches)
+                or (args.max_crashes is not None and summary["crashes"] > args.max_crashes))
+        return 1 if over else 0
     if args.cmd == "report":
         print(report(json.loads(args.run_file.read_text(encoding="utf-8")), args.failures))
         return 0

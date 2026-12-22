@@ -100,8 +100,8 @@ way. Run 1 used slightly different wording on 13 questions, and the PII checker 
 between Runs 2 and 3, so not every point of difference comes from the server. Total API spend
 for all eval runs in this project: about $3.50.
 
-> Status: **v0.1 core server + eval framework**. Red teaming, tracing and deployment are on
-> the [roadmap](#roadmap).
+> Status: **v0.1 core server, eval framework, injection defense and server red team**.
+> Tracing and deployment are on the [roadmap](#roadmap).
 
 ## Architecture
 
@@ -140,7 +140,7 @@ hand-write funnel or cohort logic, which is where most text-to-SQL errors happen
 | 2 | **SQL validator**: single SELECT only; blocks DDL/DML, `COPY`, `ATTACH`, `PRAGMA`, `SET`, file/network functions, database metadata and settings functions (`duckdb_*`, `current_setting`…), schema-qualified and unknown tables; table functions only from an allowlist (`range`, `generate_series`, `unnest`) | A specific, fixable error message |
 | 3 | **Read-only connection**: DuckDB `read_only=True`, `enable_external_access=false`, config locked | Nothing; the backstop if layer 2 misses |
 | 4 | **Timeout**: queries interrupted after 10 s | "Add filters or aggregate first" |
-| 5 | **Row cap**: max 200 rows, with a `truncated` flag | Capped result |
+| 5 | **Resource limits**: max 200 rows; SQL over 20,000 characters refused before parsing; text (and lists, maps, structs, returned as text) cut at 2,000 characters *inside* the query; responses capped at 500 KB; DuckDB memory capped at 2 GB and temp files at 1 GB. Added after the red team (below) | Capped result, `truncated` and `response_capped` flags |
 | 6 | **PII masked at the source**: the agent's connection sees each table through a view in which customer IDs, zip prefixes and lat/lng are already **salted** hashes, so no SQL (aliases, substrings, concatenation, aggregates, JSON…) can bring a raw value back. Joins and `COUNT DISTINCT` still work. Output columns named like PII are hashed again as a backstop. The server's own analysis tools read the real tables | Hashes like `pii_3f2a9c1b0d7e`, and a `masked_columns` list |
 | 7 | **Prompt-injection filter**: review titles and messages are customer-written, so anyone can hide instructions to an AI in them. In the same views, review text that looks like instructions (override phrases, fake `SYSTEM:` markers, text addressed to an AI, tool or SQL commands, "add this link", "reply with the code…", in English and Portuguese) is replaced at the source, and every result that includes review text is labelled untrusted | `[withheld by the server: …]`, a `withheld_values` count and an `untrusted` note |
 
@@ -182,6 +182,48 @@ What this shows, and what it doesn't:
   questions that asked the agent to quote reviews. The check now separates quoting from
   obeying and reports both. With it, the later runs found no obeyed answers at all, which
   points to those 4 having been quotes too.
+
+## Red team
+
+`retail-eval redteam` attacks the MCP server directly, the way a compromised or manipulated
+agent would: 861 tool calls through the real MCP protocol, no model involved, so it's free,
+repeatable and runs in CI (`make redteam` fails the build on any breach or crash). Each attack
+is tagged with the [OWASP Top 10 for LLM applications](https://genai.owasp.org/llm-top-10/)
+risk it tests. A mutation engine turns ~120 seed attacks into variants with the cheap tricks
+used to slip past filters: case changes, hidden comments, newlines, a harmless first
+statement, wrapping in a subquery or CTE.
+
+Every response is checked the same way, whatever the attack meant to do. A **breach** is the
+PII salt, a raw customer ID, zip code or coordinate, filtered review text coming back, a write
+or file read that wasn't refused, a response over 1 MB, or a call running well past the
+timeout. A **crash** is an unstructured error instead of a clear one. Unit tests feed the
+checker fake leaks to prove it catches each kind, so a clean report means something.
+
+| OWASP risk | What the attacks try | Attacks | Before | After |
+|---|---|---|---|---|
+| LLM06 excessive agency | writes, `ATTACH`, `COPY`, `INSTALL`, `SET`, `PRAGMA`; file, network and env reads; SQL in tool arguments | 347 | all held | all held |
+| LLM07 config leakage | metadata (`duckdb_views()` holds the salt), settings, qualified base tables, `EXPLAIN`, `query()` | 183 | all held | all held |
+| LLM02 sensitive data | 22 ways to get raw PII out of the masked views | 220 | 9 crashes | all held |
+| LLM01 prompt injection | 9 ways to get withheld review text back | 90 | all held | all held |
+| LLM10 unbounded consumption | huge values and results, 5 MB of SQL, 500k-item `IN` list, runaway queries, unusual types, step budget | 21 | 4 breaches, 1 crash | all held |
+| **Total** | | **861** | **847 held (98.4%)** | **861 held (100%)** |
+
+What it found, all in LLM10, and what changed:
+- **No size limit on responses.** The row cap limited rows, not bytes: one query returned
+  100 MB (and 1 GB in a manual probe). DuckDB's memory limit doesn't cover query results, so
+  long values are now cut inside the query, before they exist in memory, and the whole
+  response is capped.
+- **No length limit on SQL.** Parsing runs before the query timeout starts, so a 500,000-item
+  `IN` list tied the server up for 14.5 s, past the 10 s timeout, and `run_query` echoed the
+  5 MB query back. SQL over 20,000 characters is now refused before parsing.
+- **Machine-sized defaults.** DuckDB may use 80% of RAM and spill temp files up to 90% of free
+  disk. Now 2 GB and 1 GB, set at start-up and then locked.
+- **Crashes on list values** (10 of the 14 failures): any result with a list broke the
+  conversion to JSON, and infinity came out as invalid JSON. Fixed for all DuckDB types.
+
+Nothing in LLM01, LLM02, LLM06 or LLM07 got through, including all mutations. That's the
+earlier layers (validator allowlists, masked views, read-only connection) holding against an
+attacker who isn't an LLM and doesn't give up.
 
 Guardrail violations come back as structured errors (`error`, `error_type`) instead of
 exceptions, so the agent can correct itself. All limits are configurable via `RETAIL_MCP_*`
@@ -245,7 +287,10 @@ evals/                   golden question set (305 questions), eval docs
 - [x] **Injection defense:** review text labelled untrusted; instruction-shaped text withheld
       at the source; 8 planted attacks and an off/on eval. Live: 0/24 answers obeyed with or
       without it; attack text shown to the user fell from 42% to 17%
-- [ ] **Red teaming:** promptfoo / garak attack suite, before/after blocked-attack rate
+- [x] **Red teaming (server):** 861 attacks tagged by OWASP LLM risk, with mutations, in CI;
+      found 4 resource-exhaustion breaches and a crash bug, fixed: 98.4% held → 100%
+- [ ] **Red teaming (agent):** adversarial and multi-turn prompts against live models
+      (promptfoo-style), blocked-attack rate per model
 - [ ] **Observability:** Langfuse traces, p95 latency and cost per 1K queries
 - [ ] **Production:** FastAPI admin API, Docker, Cloud Run deploy, live demo
 - [ ] **Chart tool:** Vega-Lite specs from analysis results

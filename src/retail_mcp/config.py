@@ -27,6 +27,18 @@ class Settings:
     max_rows: int = field(default_factory=lambda: _int("RETAIL_MCP_MAX_ROWS", 200))
     # Wall-clock limit for a single query; the query is interrupted past this.
     query_timeout_s: float = field(default_factory=lambda: _float("RETAIL_MCP_TIMEOUT_S", 10.0))
+    # Resource limits found by the red team (retail-eval redteam). A query longer than this is
+    # refused before parsing (parsing runs before the query timeout can stop anything).
+    max_sql_chars: int = field(default_factory=lambda: _int("RETAIL_MCP_MAX_SQL_CHARS", 20_000))
+    # Longer text values are cut inside the query, before they are materialized.
+    max_cell_chars: int = field(default_factory=lambda: _int("RETAIL_MCP_MAX_CELL_CHARS", 2_000))
+    # Rows are dropped from the end of a result to keep the response under this size.
+    max_response_bytes: int = field(
+        default_factory=lambda: _int("RETAIL_MCP_MAX_RESPONSE_BYTES", 500_000))
+    # DuckDB's memory and temp-file (spill to disk) limits; its defaults are 80% of RAM and
+    # 90% of free disk.
+    memory_limit: str = field(default_factory=lambda: os.getenv("RETAIL_MCP_MEMORY_LIMIT", "2GB"))
+    temp_limit: str = field(default_factory=lambda: os.getenv("RETAIL_MCP_TEMP_LIMIT", "1GB"))
     # Max tool calls per server session (stops runaway agent loops).
     step_budget: int = field(default_factory=lambda: _int("RETAIL_MCP_STEP_BUDGET", 25))
     # Secret mixed into PII hashes, so they can't be reversed by hashing every possible value

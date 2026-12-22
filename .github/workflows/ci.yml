@@ -23,6 +23,7 @@ jobs:
       - run: make data ORDERS=20000
       - run: make smoke
       - run: make eval-answer-keys
+      - run: make redteam
 
   # Windows check: runs the Makefile's commands directly (no make), and confirms the
   # .venv\Scripts\retail-mcp.exe entry point that .mcp.json points to exists.

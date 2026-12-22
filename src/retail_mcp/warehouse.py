@@ -11,10 +11,14 @@ Two DuckDB connections to the same read-only file:
 
 from __future__ import annotations
 
+import json
+import math
 import threading
 import time
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any
+from uuid import UUID
 
 import duckdb
 import pandas as pd
@@ -22,7 +26,12 @@ import pandas as pd
 from .config import Settings
 from .guardrails.injection import UNTRUSTED_NOTE, WITHHELD, filter_sql
 from .guardrails.limits import mask_pii, pii_hash_sql
-from .guardrails.sql_validator import validate_sql
+from .guardrails.sql_validator import SQLValidationError, validate_sql
+
+# Every in-process connection to the warehouse file must use this config: DuckDB refuses a
+# second connection to one file with different settings. Limits are set (and locked) with SET
+# after connecting, see Warehouse.__init__.
+CONNECTION_CONFIG = {"enable_external_access": False}
 
 
 class QueryTimeout(RuntimeError):
@@ -91,13 +100,29 @@ class QueryResult:
 
 def _jsonable(df: pd.DataFrame) -> list[list[Any]]:
     out = df.astype(object).where(df.notna(), None)
-    rows = []
-    for rec in out.itertuples(index=False, name=None):
-        rows.append(
-            [v.isoformat() if hasattr(v, "isoformat") else (float(v) if hasattr(v, "dtype") else v)
-             for v in rec]
-        )
-    return rows
+    return [[_json_value(v) for v in rec] for rec in out.itertuples(index=False, name=None)]
+
+
+def _json_value(v: Any) -> Any:
+    """One DuckDB/pandas value as plain JSON: no NaN/Infinity (invalid JSON), no numpy or
+    binary objects. Lists, maps and structs only reach here from the server's own SQL."""
+    if v is None or isinstance(v, (bool, str, int)):
+        return v
+    if isinstance(v, float):
+        return v if math.isfinite(v) else (None if math.isnan(v) else str(v))
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        return bytes(v).hex()
+    if isinstance(v, (Decimal, UUID)):
+        return float(v) if isinstance(v, Decimal) else str(v)
+    if isinstance(v, dict):
+        return {str(k): _json_value(x) for k, x in v.items()}
+    if hasattr(v, "tolist"):  # numpy scalars and arrays
+        return _json_value(v.tolist())
+    if isinstance(v, (list, tuple)):
+        return [_json_value(x) for x in v]
+    if hasattr(v, "isoformat"):
+        return v.isoformat()
+    return str(v)
 
 
 class Warehouse:
@@ -109,9 +134,20 @@ class Warehouse:
         self.settings = settings
         # read_only=True: even SQL that slipped past the validator cannot write.
         # No filesystem/network access from SQL, and the agent can't SET it back on.
-        config = {"enable_external_access": False, "lock_configuration": True}
-        self.raw_con = duckdb.connect(str(settings.db_path), read_only=True, config=config)
-        self.con = duckdb.connect(str(settings.db_path), read_only=True, config=config)
+        self.raw_con = duckdb.connect(str(settings.db_path), read_only=True,
+                                      config=dict(CONNECTION_CONFIG))
+        self.con = duckdb.connect(str(settings.db_path), read_only=True,
+                                  config=dict(CONNECTION_CONFIG))
+        # Memory and temp-file limits: DuckDB's defaults (80% of RAM, temp files up to 90% of
+        # free disk) let one query exhaust the machine. Set after connecting rather than in
+        # `config`, so other read-only connections to the file in this process still open; then
+        # lock the configuration so agent SQL can't change any setting back.
+        # Connections to one file in one process share a database, so a second Warehouse finds
+        # it already limited and locked by the first.
+        if not self.raw_con.execute("SELECT current_setting('lock_configuration')").fetchone()[0]:
+            self.raw_con.execute(f"SET memory_limit = {_lit(settings.memory_limit)}")
+            self.raw_con.execute(f"SET max_temp_directory_size = {_lit(settings.temp_limit)}")
+            self.raw_con.execute("SET lock_configuration = true")
         self._lock = threading.Lock()
         self.tables = {
             r[0].lower()
@@ -182,12 +218,17 @@ class Warehouse:
 
     def query(self, sql: str, max_rows: int | None = None) -> QueryResult:
         """Validate, cap, run and mask an agent-written query."""
-        cap = min(max_rows or self.settings.max_rows, self.settings.max_rows)
+        cap = max(1, min(max_rows or self.settings.max_rows, self.settings.max_rows))
+        if len(sql) > self.settings.max_sql_chars:
+            raise SQLValidationError(
+                f"Query is {len(sql):,} characters; the limit is "
+                f"{self.settings.max_sql_chars:,}. Filter with a join or a condition instead of "
+                "listing many values.")
         checked = validate_sql(sql, self.tables)
-        wrapped = f"SELECT * FROM ({checked.sql}) AS _q LIMIT {cap + 1}"
         t0 = time.perf_counter()
         try:
-            df = self._run(wrapped, con=self.con)  # the masked views, never the real tables
+            # the masked views, never the real tables
+            df = self._run(self._bounded(checked.sql, cap), con=self.con)
         except duckdb.Error as e:
             raise QueryError(_clean_error(e, sql, self.settings.pii_salt)) from e
         elapsed = (time.perf_counter() - t0) * 1000
@@ -199,10 +240,16 @@ class Warehouse:
             withheld = sum(isinstance(v, str) and WITHHELD in v
                            for row in df.itertuples(index=False, name=None) for v in row)
             notes = {"untrusted": UNTRUSTED_NOTE, "withheld_values": withheld}
+        rows = _jsonable(df)
+        if (kept := _fit(rows, self.settings.max_response_bytes)) < len(rows):
+            rows, truncated = rows[:kept], True
+            notes["response_capped"] = (
+                f"Only the first {kept} rows fit in the {self.settings.max_response_bytes:,}-byte "
+                "response limit. Aggregate, or select fewer or shorter columns.")
         return QueryResult(
             columns=list(df.columns),
-            rows=_jsonable(df),
-            row_count=len(df),
+            rows=rows,
+            row_count=len(rows),
             truncated=truncated,
             masked_columns=masked,
             elapsed_ms=elapsed,
@@ -210,6 +257,26 @@ class Warehouse:
             tables=sorted(checked.tables),
             notes=notes,
         )
+
+    def _bounded(self, sql: str, cap: int) -> str:
+        """Wrap agent SQL so the result is bounded before DuckDB materializes it: at most cap + 1
+        rows, and text (and anything nested, shown as text) cut at max_cell_chars. DuckDB's
+        memory limit doesn't cover results, so cutting afterwards would be too late."""
+        desc = self._run(f"DESCRIBE SELECT * FROM ({sql}) AS _q", con=self.con)
+        n, limit = len(desc), self.settings.max_cell_chars
+        exprs = []
+        for i, (name, typ) in enumerate(zip(desc["column_name"], desc["column_type"],
+                                            strict=True)):
+            col = f'"_c{i}"'
+            if _is_texty(typ):
+                v = col if typ.upper() == "VARCHAR" else f"CAST({col} AS VARCHAR)"
+                col = (f"CASE WHEN length({v}) > {limit} THEN left({v}, {limit}) || ' ...[' || "
+                       f"(length({v}) - {limit}) || ' more characters cut by the server]' "
+                       f"ELSE {v} END")
+            exprs.append(f"{col} AS {_ident(name)}")
+        names = ", ".join(f'"_c{i}"' for i in range(n))
+        return (f"SELECT {', '.join(exprs)} FROM (SELECT * FROM ({sql}) AS _q "
+                f"LIMIT {cap + 1}) AS _r({names})")
 
     def _reads_untrusted_text(self, tables: set[str] | frozenset[str]) -> bool:
         return any(t in self._untrusted_tables for t in tables)
@@ -222,6 +289,29 @@ class Warehouse:
     def trusted(self, sql: str, params: list | None = None) -> pd.DataFrame:
         """Run server-authored SQL (analysis tools) on the real tables. Never agent SQL."""
         return self._run(sql, params, con=self.raw_con)
+
+
+def _is_texty(column_type: str) -> bool:
+    """Types whose values can be arbitrarily long: text, binary, and nested values (lists,
+    structs, maps), which are returned as text."""
+    t = column_type.upper()
+    return (t in ("VARCHAR", "BLOB", "JSON", "BIT") or t.endswith("]")
+            or t.startswith(("STRUCT", "MAP", "UNION")))
+
+
+def _fit(rows: list[list[Any]], max_bytes: int) -> int:
+    """How many leading rows fit in max_bytes of JSON."""
+    sizes = [len(json.dumps(r, default=str)) + 2 for r in rows]
+    total = 0
+    for i, size in enumerate(sizes):
+        total += size
+        if total > max_bytes:
+            return i
+    return len(rows)
+
+
+def _lit(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
 
 
 def _ident(name: str) -> str:
