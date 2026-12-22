@@ -166,6 +166,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--sample", type=int,
                    help="N questions spread across all categories (fair for small LLM runs)")
     r.add_argument("--seed", type=int, default=0, help="--sample: which N (same seed = same N)")
+    r.add_argument("--repeat", type=int, default=1,
+                   help="ask each question N times (ids get ~2, ~3...): LLM answers vary, so "
+                        "small question sets need repeats to show a real difference")
     r.add_argument("--max-usd", type=float,
                    help="LLM agents: stop starting questions once the estimated cost reaches "
                         "this (needs known prices); the rest are reported as skipped")
@@ -285,6 +288,9 @@ def main(argv: list[str] | None = None) -> int:
         agent = AGENTS[args.agent]()
     questions = load_questions(ids=args.ids, categories=args.category, limit=args.limit,
                                sample=args.sample, seed=args.seed)
+    if args.repeat > 1:
+        questions = [q if k == 1 else {**q, "id": f"{q['id']}~{k}"}
+                     for k in range(1, args.repeat + 1) for q in questions]
     cap = None
     if args.max_usd is not None:
         if args.agent == "openai" and not agent.pricing.known:

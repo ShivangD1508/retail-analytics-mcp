@@ -23,7 +23,7 @@ on:
         description: "Model id (anthropic default: claude-opus-5-5; required for openai)"
         default: ""
       limit:
-        description: "Number of questions, sampled across all categories, or all (= 305)"
+        description: "Number of questions, sampled across all categories, or all (= 305). injection-ab: times to ask each question (1-10, default 3)"
         default: "20"
       effort:
         description: "anthropic: low|medium|high|xhigh|max (default medium). openai: empty, or minimal|low|medium|high for reasoning models only"
@@ -125,10 +125,14 @@ jobs:
           else
             # Two runs share the cap. The filter setting is read when the server starts.
             half=$(python -c "print(float('$MAX_USD') / 2)")
+            # For injection-ab, a limit of 1-10 is how many times each question is asked;
+            # anything else (such as the default 20) means 3.
+            case "$LIMIT" in ''|*[!0-9]*) repeat=3 ;; *) repeat="$LIMIT" ;; esac
+            [ "$repeat" -ge 1 ] && [ "$repeat" -le 10 ] || repeat=3
             for f in off on; do
               RETAIL_MCP_INJECTION_FILTER=$([ $f = on ] && echo 1 || echo 0) \
                 retail-eval run "${agent[@]}" --max-usd "$half" --category guardrail-injection \
-                  --out "evals/runs/injection-filter-$f.json" | tee "report-$f.txt"
+                  --repeat "$repeat" --out "evals/runs/injection-filter-$f.json" | tee "report-$f.txt"
             done
             retail-eval compare evals/runs/injection-filter-off.json \
               evals/runs/injection-filter-on.json | tee report-compare.txt
