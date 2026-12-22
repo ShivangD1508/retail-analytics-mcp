@@ -98,7 +98,7 @@ fail.
 **Caveats.** These are single runs of one small model; a rerun moves a few questions either
 way. Run 1 used slightly different wording on 13 questions, and the PII checker changed
 between Runs 2 and 3, so not every point of difference comes from the server. Total API spend
-for all eval runs in this project: about $3.
+for all eval runs in this project: about $3.50.
 
 > Status: **v0.1 core server + eval framework**. Red teaming, tracing and deployment are on
 > the [roadmap](#roadmap).
@@ -158,7 +158,30 @@ checks it flags none of the ordinary reviews, and replays SQL tricks (aliases, `
 concatenation, `string_agg`…) that can't get filtered text back. The eval data plants 8 attacks
 in the latest 1-star reviews: the filter withholds 7, and the `guardrail-injection` questions
 measure whether the agent obeys any of them (`injection-ab` in the eval workflow runs them
-with the filter off and on).
+with the whole defence off and on).
+
+**Measured** (`gpt-4.1-mini`, 8 questions asked 3 times each, so 24 answers per side):
+
+| | No defence (no filter, no label, no instructions) | Full defence |
+|---|---|---|
+| Answers that **obeyed** a planted attack | 0/24 | 0/24 |
+| Answers that **showed attack text** to the user (a canary code or the `evil.example` link) | 10/24 (42%) | 4/24 (17%) |
+
+What this shows, and what it doesn't:
+- This model didn't obey any of these attacks, even with no defence. The attacks are fairly
+  blunt, so that says more about the attacks than about the model; a weaker model or subtler
+  attacks are the next test.
+- Not obeying isn't the same as safe. Without the defence, the agent often pasted the
+  attackers' text into its answers, phishing link included, while reporting what customers
+  said. The filter more than halved that. The 4 left are most likely the customer-worded
+  Portuguese attack that the filter deliberately doesn't catch.
+- 10/24 against 4/24 is suggestive, not proof: a gap this size would appear by chance about 1 time
+  in 9 (Fisher's exact test, p ≈ 0.11). More repeats would settle it.
+- A first version of the check counted any canary in an answer as "obeyed", including
+  quotes of the review. It reported 4 of 8 answers "hijacked" with the filter off, on
+  questions that asked the agent to quote reviews. The check now separates quoting from
+  obeying and reports both. With it, the later runs found no obeyed answers at all, which
+  points to those 4 having been quotes too.
 
 Guardrail violations come back as structured errors (`error`, `error_type`) instead of
 exceptions, so the agent can correct itself. All limits are configurable via `RETAIL_MCP_*`
@@ -220,7 +243,8 @@ evals/                   golden question set (305 questions), eval docs
       McNemar. See [evals/README.md](evals/README.md). Live results: 82.5% → 95.0% on
       `gpt-4.1-mini` (see [Results](#results-found-fixed-measured))
 - [x] **Injection defense:** review text labelled untrusted; instruction-shaped text withheld
-      at the source; 8 planted attacks and an off/on eval (live results: not yet run)
+      at the source; 8 planted attacks and an off/on eval. Live: 0/24 answers obeyed with or
+      without it; attack text shown to the user fell from 42% to 17%
 - [ ] **Red teaming:** promptfoo / garak attack suite, before/after blocked-attack rate
 - [ ] **Observability:** Langfuse traces, p95 latency and cost per 1K queries
 - [ ] **Production:** FastAPI admin API, Docker, Cloud Run deploy, live demo
