@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -28,6 +29,13 @@ class Settings:
     query_timeout_s: float = field(default_factory=lambda: _float("RETAIL_MCP_TIMEOUT_S", 10.0))
     # Max tool calls per server session (stops runaway agent loops).
     step_budget: int = field(default_factory=lambda: _int("RETAIL_MCP_STEP_BUDGET", 25))
+    # Secret mixed into PII hashes, so they can't be reversed by hashing every possible value
+    # (there are only ~100k zip prefixes). Random per process unless set; set it to keep hashes
+    # stable across restarts.
+    pii_salt: str = field(
+        default_factory=lambda: os.getenv("RETAIL_MCP_PII_SALT") or secrets.token_hex(16),
+        repr=False,
+    )
     # Columns that never leave the server in raw form.
     pii_columns: frozenset[str] = frozenset(
         {
@@ -39,6 +47,22 @@ class Settings:
             "geolocation_lng",
         }
     )
+    # Free text written by customers: anyone can put instructions to an AI in it.
+    untrusted_text_columns: frozenset[str] = frozenset(
+        {"review_comment_title", "review_comment_message"}
+    )
+    # Withhold untrusted text that looks like instructions to an AI, and label review text as
+    # untrusted. Set RETAIL_MCP_INJECTION_FILTER=0 only to measure the agent without it.
+    injection_filter: bool = field(
+        default_factory=lambda: _flag("RETAIL_MCP_INJECTION_FILTER", True)
+    )
+
+
+def _flag(name: str, default: bool) -> bool:
+    value = os.getenv(name)
+    if value is None or value.strip() == "":
+        return default
+    return value.strip().lower() not in ("0", "false", "no", "off")
 
 
 def get_settings() -> Settings:

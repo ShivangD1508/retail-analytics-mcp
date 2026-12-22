@@ -19,6 +19,14 @@ BLOCKED_FUNCTIONS = {
     "sqlite_scan", "postgres_scan", "mysql_scan", "query_table", "getenv",
 }
 
+# Functions that expose the database's own metadata or settings (view definitions, secrets,
+# configuration). The masked views' definitions contain the PII salt, so these must stay out.
+BLOCKED_PREFIXES = ("duckdb_", "pragma_", "sqlite_", "pg_")
+BLOCKED_FUNCTIONS |= {"current_setting", "which_secret", "sql_auto_complete", "query"}
+# Table functions are allowed only from this list; everything else (metadata, file readers,
+# extensions) is refused, so a new DuckDB table function can't open a hole.
+ALLOWED_TABLE_FUNCTIONS = {"range", "generate_series", "unnest"}
+
 BLOCKED_NODES = (
     exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Create, exp.Drop, exp.Alter,
     exp.Command, exp.Copy, exp.Attach, exp.Detach, exp.Pragma, exp.Set, exp.Use,
@@ -60,7 +68,7 @@ def validate_sql(sql: str, allowed_tables: set[str]) -> ValidatedSQL:
             raise SQLValidationError(f"{type(node).__name__.upper()} is not allowed.")
         if isinstance(node, (exp.Anonymous, exp.Func)):
             name = (node.name if isinstance(node, exp.Anonymous) else node.sql_name()).lower()
-            if name in BLOCKED_FUNCTIONS:
+            if name in BLOCKED_FUNCTIONS or name.startswith(BLOCKED_PREFIXES):
                 raise SQLValidationError(f"Function {name}() is not allowed.")
 
     cte_names = {cte.alias_or_name.lower() for cte in tree.find_all(exp.CTE)}
@@ -69,7 +77,14 @@ def validate_sql(sql: str, allowed_tables: set[str]) -> ValidatedSQL:
         if table.args.get("db") or table.args.get("catalog"):
             raise SQLValidationError("Schema- or catalog-qualified table names are not allowed.")
         name = table.name.lower()
-        if not name:  # e.g. a table function such as range()
+        if not name:  # a table function such as range()
+            fn = table.this
+            fn_name = (fn.name if isinstance(fn, exp.Anonymous) else
+                       fn.sql_name() if isinstance(fn, exp.Func) else "").lower()
+            if fn_name not in ALLOWED_TABLE_FUNCTIONS:
+                raise SQLValidationError(
+                    f"Table function {fn_name or table.sql()}() is not allowed. Query the "
+                    "warehouse tables instead (see list_tables).")
             continue
         if name in cte_names:
             continue

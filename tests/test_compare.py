@@ -114,8 +114,8 @@ def test_groups_and_flips():
 
 
 def test_side_api_calls_and_cost():
-    oracle = compare(make_run("o", [True]), make_run("o", [True]))
-    assert oracle["a"]["api_calls"] is None and oracle["a"]["cost_per_q"] is None
+    keys = compare(make_run("o", [True]), make_run("o", [True]))
+    assert keys["a"]["api_calls"] is None and keys["a"]["cost_per_q"] is None
     claude = compare(make_run("c", [True, True], api_calls=3, cost=50_000),
                      make_run("c", [True, True]))
     assert claude["a"]["api_calls"] == 3 and claude["a"]["cost_per_q"] == 0.025

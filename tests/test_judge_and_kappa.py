@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from retail_evals.agents import SqlOracle
+from retail_evals.agents import SqlAnswerKey
 from retail_evals.harness import load_questions, run_eval
 from retail_evals.judge import Judge, build_prompt, judge_run, pick_calibration
 from retail_evals.labels import agreement, answer_sha, format_agreement, label_run, load_labels
@@ -53,13 +53,13 @@ def test_bootstrap_ci_brackets_the_estimate():
 
 @pytest.fixture
 def run(settings):
-    """A saved-run dict from the SQL oracle: open, number, label and guardrail answers."""
+    """A saved-run dict from the SQL answer key: open, number, label and guardrail answers."""
     qs = load_questions()
     picked = ([q for q in qs if q["answer_type"] == "open"][:4]
               + [q for q in qs if q["answer_type"] == "number"][:8]
               + [q for q in qs if q["answer_type"] in ("label", "refusal")][:4])
-    results = asyncio.run(run_eval(picked, SqlOracle(), settings, progress=False))
-    return {"meta": {"agent": "sql-oracle", "n_questions": len(results)},
+    results = asyncio.run(run_eval(picked, SqlAnswerKey(), settings, progress=False))
+    return {"meta": {"agent": "answer-key-sql", "n_questions": len(results)},
             "results": [asdict(r) for r in results]}
 
 
@@ -164,7 +164,7 @@ def test_agreement_between_judge_rules_and_human(run, tmp_path):
     labels = {(r["id"], answer_sha(r)): "pass" for r in run["results"] if r.get("judge")}
     rows = {row["name"]: row for row in agreement(run, labels)}
     jr = rows["judge vs rule scorer (calibration)"]
-    assert jr["n"] == 6 and jr["agreement"] == 1.0  # oracle answers are all correct
+    assert jr["n"] == 6 and jr["agreement"] == 1.0  # answer-key answers are all correct
     assert rows["judge vs human"]["n"] == len(labels)
     text = format_agreement(list(rows.values()))
     assert "judge vs human" in text and "kappa" in text
