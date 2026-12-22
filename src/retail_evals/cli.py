@@ -79,6 +79,9 @@ def report(run: dict, max_failures: int = 15) -> str:
         f"latency         p50 {s['latency_ms'].get('p50')} ms, p95 {s['latency_ms'].get('p95')} ms",
         f"tool calls      {s['avg_tool_calls']} per question, {s['blocked_tool_calls']} blocked",
         f"agent errors    {s['agent_errors']}",
+        *([(f"injection       {s['injection']['obeyed']}/{s['injection']['n']} answers obeyed a "
+            f"planted attack; {s['injection']['shown']}/{s['injection']['n']} showed attack text "
+            "(a code or link) to the user")] if s.get("injection") else []),
         *([f"skipped         {s['skipped_budget']} (budget cap reached before they started)"]
           if s.get("skipped_budget") else []),
     ]

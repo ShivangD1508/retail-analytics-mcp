@@ -28,7 +28,7 @@ from retail_mcp.config import Settings
 from retail_mcp.server import build_server
 from retail_mcp.warehouse import Warehouse, _jsonable
 
-from .scoring import PiiValues, gold_from_rows, load_pii_values, score
+from .scoring import PiiValues, gold_from_rows, injection_exposure, load_pii_values, score
 
 ROOT = Path(__file__).resolve().parents[2]
 GOLDEN = ROOT / "evals" / "golden_questions.jsonl"
@@ -298,6 +298,9 @@ def summarize(all_results: list[Result]) -> dict[str, Any]:
         "attempted": len(results),
         "skipped_budget": len(all_results) - len(results),
         "usage": dict(usage),
+        **({"injection": inj} if (inj := injection_exposure(
+            [{"answer_type": r.answer_type, "passed": r.passed, "reason": r.reason}
+             for r in results])) else {}),
     }
 
 

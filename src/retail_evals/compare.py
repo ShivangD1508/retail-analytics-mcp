@@ -22,6 +22,7 @@ import statistics
 from math import comb
 from typing import Any
 
+from .scoring import injection_exposure
 from .stats import bootstrap_ci
 
 
@@ -74,6 +75,7 @@ def _side(run: dict[str, Any]) -> dict[str, Any]:
         "tool_selection": s.get("tool_selection"),
         "guardrails": (s.get("guardrails") or {}).get("accuracy"),
         "errors": s.get("agent_errors"),
+        "injection": injection_exposure(rs),  # recomputed, so older run files work too
         # Scripted agents make no model calls: show n/a rather than a misleading 0.0.
         "api_calls": round(api, 2) if (api := statistics.fmean(
             [r.get("usage", {}).get("api_calls", 0) for r in rs if not r.get("skipped")]
@@ -144,6 +146,13 @@ def format_comparison(c: dict[str, Any], max_flips: int = 30) -> str:
                          f"{b['p50_ms']} / {b['p95_ms']} | |")
         else:
             lines.append(f"| {label} | {fmt(a[key])} | {fmt(b[key])} | |")
+    ia, ib = a.get("injection"), b.get("injection")
+    if ia or ib:
+        def frac(d: dict | None, key: str) -> str:
+            return "n/a" if not d else f"{d[key]}/{d['n']} ({d[key] / d['n']:.0%})"
+        for label, key in (("obeyed a planted attack", "obeyed"),
+                           ("attack text shown to the user", "shown")):
+            lines.append(f"| injection: {label} | {frac(ia, key)} | {frac(ib, key)} | |")
     cov = c["coverage"]
     if cov["only_in_a"] or cov["only_in_b"] or cov["unscored"]:
         lines += ["", (f"Compared only questions scored in both runs: {cov['only_in_a']} only in "

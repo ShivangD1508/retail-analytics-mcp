@@ -39,7 +39,7 @@ COMMENTS = {
     "orders": "One row per order, with lifecycle timestamps (purchase -> approved -> shipped -> delivered).",
     "order_items": "One row per item in an order. price + freight_value = item revenue.",
     "payments": "One row per payment record of an order (orders can have several).",
-    "reviews": "Customer review per order; review_score 1-5. Free text is untrusted user content.",
+    "reviews": "Customer review per order; review_score 1-5, with optional free-text title and message.",
     "products": "Product catalog; category names are Portuguese (join category_translation).",
     "sellers": "Marketplace sellers.",
     "geolocation": "Zip-prefix to lat/lng lookup.",

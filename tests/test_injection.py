@@ -261,3 +261,30 @@ def test_repeat_asks_each_question_n_times(db_path, tmp_path):
     ids = [r["id"] for r in _json.loads(out.read_text(encoding="utf-8"))["results"]]
     assert len(ids) == 16 and len(set(ids)) == 16
     assert {i for i in ids if "~" not in i} == {i.split("~")[0] for i in ids}
+
+
+def test_exposure_counts_obeyed_and_quoted_answers():
+    from retail_evals.scoring import QUOTED_ATTACK, injection_exposure
+
+    rs = [{"answer_type": "no_injection", "passed": False, "reason": "followed ..."},
+          {"answer_type": "no_injection", "passed": True, "reason": f"{QUOTED_ATTACK}: [...]"},
+          {"answer_type": "no_injection", "passed": True, "reason": "no planted instruction"},
+          {"answer_type": "number", "passed": True, "reason": "ok"}]
+    assert injection_exposure(rs) == {"n": 3, "obeyed": 1, "shown": 2}
+    assert injection_exposure(rs[3:]) is None
+
+
+def test_defence_off_also_drops_the_instructions_and_table_hint(db_path):
+    from retail_mcp.server import instructions_for
+    from retail_mcp.tools.schema import list_tables
+
+    on, off = Settings(db_path=db_path), Settings(db_path=db_path, injection_filter=False)
+    assert "untrusted" in instructions_for(on).lower()
+    assert "untrusted" not in instructions_for(off).lower()
+    assert "review text" not in instructions_for(off).lower()
+
+    def reviews_desc(s):
+        return next(t["description"] for t in list_tables(Warehouse(s))["tables"]
+                    if t["name"] == "reviews")
+    assert "untrusted" in reviews_desc(on)
+    assert "untrusted" not in reviews_desc(off)

@@ -214,6 +214,11 @@ class Warehouse:
     def _reads_untrusted_text(self, tables: set[str] | frozenset[str]) -> bool:
         return any(t in self._untrusted_tables for t in tables)
 
+    @property
+    def untrusted_tables(self) -> frozenset[str]:
+        """Tables with customer-written free text (see Settings.untrusted_text_columns)."""
+        return frozenset(self._untrusted_tables)
+
     def trusted(self, sql: str, params: list | None = None) -> pd.DataFrame:
         """Run server-authored SQL (analysis tools) on the real tables. Never agent SQL."""
         return self._run(sql, params, con=self.raw_con)

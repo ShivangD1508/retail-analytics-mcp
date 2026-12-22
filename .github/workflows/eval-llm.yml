@@ -5,8 +5,8 @@ name: eval-llm
 # Needs a repository secret (Settings -> Secrets and variables -> Actions -> New secret):
 #   OPENAI_API_KEY for provider openai, ANTHROPIC_API_KEY for provider anthropic.
 # action "list-models" prints the model ids your key can use, and costs nothing.
-# action "injection-ab" runs only the prompt-injection questions twice, with the server's
-# injection filter off and then on, and compares the two runs (a few cents).
+# action "injection-ab" runs only the prompt-injection questions twice, with the whole
+# injection defence (filter, label, instructions) off and then on, and compares the runs.
 on:
   workflow_dispatch:
     inputs:
