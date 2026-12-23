@@ -13,3 +13,5 @@ data/*.duckdb.wal
 evals/runs/
 # audit log of tool calls (retail-mcp report)
 logs/
+# docker compose secrets (make secrets)
+secrets/

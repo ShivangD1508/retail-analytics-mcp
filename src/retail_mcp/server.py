@@ -1,14 +1,16 @@
 """MCP server entry point. Exposes guarded retail-analytics tools to any MCP client.
 
 Run:  retail-mcp            (stdio, for Claude Code / Claude Desktop / Cursor)
-      retail-mcp --http     (streamable HTTP on :8000/mcp)
+      retail-mcp --http     (streamable HTTP on :8000/mcp, API key required off loopback)
       retail-mcp report     (summarize the audit log: latency, blocks, security events)
 """
 
 from __future__ import annotations
 
 import argparse
+import contextvars
 import functools
+import hashlib
 import inspect
 import itertools
 import json
@@ -24,7 +26,7 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 
 from .config import Settings, get_settings
-from .guardrails.limits import StepBudget, StepBudgetExceeded
+from .guardrails.limits import SessionBudgets, StepBudgetExceeded
 from .guardrails.sql_validator import SQLValidationError
 from .observability import AuditLog, annotate_span, read_events, setup_tracing, tool_event
 from .observability import report as audit_report
@@ -94,14 +96,45 @@ INSTRUCTIONS = _BASE_INSTRUCTIONS.format(untrusted=_UNTRUSTED_TEXT)
 RECOVERABLE = (SQLValidationError, QueryTimeout, StepBudgetExceeded, ValueError)  # QueryError too
 
 
+# Who is calling, set per request by CallerMiddleware and read by the tool wrapper (tools run
+# in a worker thread, which gets a copy of the request's context).
+_caller: contextvars.ContextVar[tuple[str | None, str | None]] = contextvars.ContextVar(
+    "retail_caller", default=(None, None))
+
+
+def _short_hash(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()[:12]
+
+
+class CallerMiddleware:
+    """Records the MCP session and API key of each request. Both are secrets over HTTP (a
+    session id lets you act in that session), so only short hashes are kept and logged."""
+
+    async def __call__(self, ctx: Any, call_next: Callable) -> Any:
+        # Over HTTP, ctx.request is the HTTP request; over stdio and in-process it's None
+        headers = getattr(ctx.request, "headers", None) or {}
+        session = headers.get("mcp-session-id")
+        auth = headers.get("authorization", "")
+        key = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        token = _caller.set((_short_hash(session) if session else None,
+                             f"key-{_short_hash(key)[:8]}" if key else None))
+        try:
+            return await call_next(ctx)
+        finally:
+            _caller.reset(token)
+
+
 def build_server(settings: Settings | None = None) -> MCPServer:
     settings = settings or get_settings()
     wh = Warehouse(settings)
-    budget = StepBudget(settings.step_budget)
-    mcp = MCPServer("retail-analytics", instructions=instructions_for(settings), version="0.1.0")
+    budgets = SessionBudgets(settings.step_budget)
+    mcp = MCPServer("retail-analytics", instructions=instructions_for(settings), version="0.1.0",
+                    middleware=[CallerMiddleware()])
 
     audit = AuditLog(settings.audit_log)
-    session = uuid.uuid4().hex[:8]  # one server instance serves one MCP session
+    # stdio (and the in-process test client) have no transport session id: one server
+    # instance serves one session there
+    instance = uuid.uuid4().hex[:8]
     seq = itertools.count(1)
 
     def guarded(fn: Callable[..., dict]) -> Callable[..., dict]:
@@ -113,6 +146,9 @@ def build_server(settings: Settings | None = None) -> MCPServer:
         def wrapper(*args: Any, **kwargs: Any) -> dict:
             t0 = time.perf_counter()
             n = next(seq)
+            session_hash, client = _caller.get()
+            session = session_hash or instance
+            budget = budgets.get(session)
             call_id = f"{session}-{n}"
             status, result, error = "error", None, None
             try:
@@ -137,6 +173,8 @@ def build_server(settings: Settings | None = None) -> MCPServer:
                 event = tool_event(session=session, seq=n, tool=fn.__name__, args=bound,
                                    status=status, ms=ms, steps_remaining=budget.remaining,
                                    result=result, error=error)
+                if client:
+                    event["client"] = client
                 audit.write(event)
                 annotate_span(event)
                 log.log(logging.WARNING if status == "error" else logging.INFO,
@@ -195,7 +233,7 @@ def build_server(settings: Settings | None = None) -> MCPServer:
         return analysis.segment_metrics(wh, dimension, metric, start, end, top_n,
                                         customer_state, ascending)
 
-    mcp.state = {"warehouse": wh, "budget": budget, "session": session,
+    mcp.state = {"warehouse": wh, "budgets": budgets, "session": instance,
                  "audit": audit}  # handy for tests
     return mcp
 
@@ -205,6 +243,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("command", nargs="?", choices=["serve", "report"], default="serve",
                     help="serve (default) or report: summarize the audit log")
     ap.add_argument("--http", action="store_true", help="serve streamable HTTP instead of stdio")
+    ap.add_argument("--host", help="HTTP address (default RETAIL_MCP_HOST or 127.0.0.1)")
+    ap.add_argument("--port", type=int, help="HTTP port (default RETAIL_MCP_PORT or 8000)")
     ap.add_argument("--log", type=Path, help="audit log to report on (default: the server's)")
     ap.add_argument("--json", action="store_true", help="report as JSON")
     args = ap.parse_args(argv)
@@ -223,8 +263,20 @@ def main(argv: list[str] | None = None) -> int:
     tracing = setup_tracing()
     settings = get_settings()
     log.info("audit log: %s; tracing: %s", settings.audit_log or "off", tracing or "off")
-    server = build_server(settings)
-    server.run("streamable-http" if args.http else "stdio")
+    if args.http:
+        from dataclasses import replace
+
+        from .http_app import InsecureConfig, serve
+
+        settings = replace(settings, http_host=args.host or settings.http_host,
+                           http_port=args.port or settings.http_port)
+        try:
+            serve(settings)
+        except InsecureConfig as e:
+            log.error("%s", e)
+            return 2
+        return 0
+    build_server(settings).run("stdio")
     return 0
 
 

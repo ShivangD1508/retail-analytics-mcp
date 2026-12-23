@@ -26,6 +26,36 @@ jobs:
       - run: make eval-answer-keys
       - run: make redteam
 
+  # The Docker image, run the way docker-compose.yml runs it, tested from outside: auth,
+  # guardrails over HTTP, per-session budgets, the hardening, and the red team inside it.
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e .
+      - run: make secrets
+      - run: docker compose up --build -d --wait --wait-timeout 120
+      - run: make docker-smoke
+      - name: Hardening is in effect
+        run: |
+          C=$(docker compose ps -q retail-mcp)
+          test "$(docker inspect -f '{{.Config.User}}' "$C")" = 10001
+          test "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$C")" = true
+          test "$(docker port "$C" 8000)" = 127.0.0.1:8000
+          docker exec "$C" grep -q "^CapEff:[[:space:]]*0*$" /proc/1/status
+          if docker exec "$C" touch /data/x; then exit 1; fi
+          if docker inspect "$C" | grep -qF "$(head -1 secrets/api_keys.txt)"; then exit 1; fi
+      - run: docker compose exec -T retail-mcp retail-eval redteam --max-breaches 0 --max-crashes 0
+      - run: docker compose exec -T retail-mcp retail-mcp report
+      - if: failure()
+        run: docker compose logs
+      - if: always()
+        run: docker compose down -v
+
   # Windows check: runs the Makefile's commands directly (no make), and confirms the
   # .venv\Scripts\retail-mcp.exe entry point that .mcp.json points to exists.
   test-windows:
@@ -38,7 +68,7 @@ jobs:
           cache: pip
       - run: python -m venv .venv
       - run: .venv\Scripts\python -m pip install -e ".[dev]"
-      - run: .venv\Scripts\ruff check src tests evals scripts/smoke_test.py scripts/load_warehouse.py
+      - run: .venv\Scripts\ruff check src tests evals scripts/smoke_test.py scripts/http_smoke_test.py scripts/load_warehouse.py
       - run: .venv\Scripts\pytest -q
       - run: .venv\Scripts\python scripts/generate_sample_data.py --orders 20000 --out data/raw
       - run: .venv\Scripts\python scripts/load_warehouse.py --raw data/raw --db data/warehouse.duckdb

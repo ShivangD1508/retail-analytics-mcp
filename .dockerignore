@@ -1,0 +1,8 @@
+# Only what the image needs: the package source and the two data scripts.
+*
+!pyproject.toml
+!README.md
+!src/
+!scripts/generate_sample_data.py
+!scripts/load_warehouse.py
+**/__pycache__

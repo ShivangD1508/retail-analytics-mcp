@@ -100,14 +100,15 @@ way. Run 1 used slightly different wording on 13 questions, and the PII checker 
 between Runs 2 and 3, so not every point of difference comes from the server. Total API spend
 for all eval runs in this project: about $3.50.
 
-> Status: **v0.1 core server, eval framework, injection defense, server red team and
-> observability**. Deployment is on the [roadmap](#roadmap).
+> Status: **v0.1 core server, eval framework, injection defense, server red team,
+> observability and a hardened Docker deployment** (local; no cloud yet, see the
+> [roadmap](#roadmap)).
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    A["MCP client<br/>(Claude Code, Cursor, agent)"] -->|stdio / HTTP| S["retail-analytics MCP server"]
+    A["MCP client<br/>(Claude Code, Cursor, agent)"] -->|"stdio / HTTP + API key"| S["retail-analytics MCP server"]
     subgraph S2 [Guardrails]
       direction TB
       B["Step budget<br/>(per session)"] --> V["SQL validator<br/>(sqlglot AST)"]
@@ -136,7 +137,8 @@ hand-write funnel or cohort logic, which is where most text-to-SQL errors happen
 
 | Layer | Guardrail | Agent sees |
 |---|---|---|
-| 1 | **Step budget**: max tool calls per session (default 25) | "Budget exhausted, summarize what you have" |
+| 0 | **API key** (HTTP mode only): every request needs one; see [Run in Docker](#run-in-docker-http-api-key) | 401 |
+| 1 | **Step budget**: max tool calls per MCP session (default 25), counted separately for each HTTP session | "Budget exhausted, summarize what you have" |
 | 2 | **SQL validator**: single SELECT only; blocks DDL/DML, `COPY`, `ATTACH`, `PRAGMA`, `SET`, file/network functions, database metadata and settings functions (`duckdb_*`, `current_setting`…), schema-qualified and unknown tables; table functions only from an allowlist (`range`, `generate_series`, `unnest`) | A specific, fixable error message |
 | 3 | **Read-only connection**: DuckDB `read_only=True`, `enable_external_access=false`, config locked | Nothing; the backstop if layer 2 misses |
 | 4 | **Timeout**: queries interrupted after 10 s | "Add filters or aggregate first" |
@@ -302,6 +304,50 @@ claude mcp add --scope local retail-analytics -- .venv/bin/retail-mcp
 Then ask: *"Which product categories have the worst late-delivery rate, and how does that
 relate to review scores?"*
 
+## Run in Docker (HTTP, API key)
+
+Over stdio, the server is a child process of one trusted client. Hosted over HTTP, anyone who
+can reach the port could call the tools, so HTTP mode requires an API key. The server refuses
+to listen on anything but loopback without one.
+
+```bash
+make docker-up      # random API key + PII salt into secrets/, then docker compose up --build -d
+make docker-smoke   # test it from outside: auth, guardrails over HTTP, per-session budgets
+```
+
+Connect a client to `http://127.0.0.1:8000/mcp` with `Authorization: Bearer <key>`, where the
+key is the first line of `secrets/api_keys.txt`:
+
+```bash
+claude mcp add --transport http retail-analytics http://127.0.0.1:8000/mcp \
+  --header "Authorization: Bearer $(head -1 secrets/api_keys.txt)"
+```
+
+| Layer | What it does |
+|---|---|
+| **API key** | Every request except `/healthz` needs a key, compared in constant time. Several keys can be set at once (`RETAIL_MCP_API_KEYS`, comma-separated), so a key can be rotated without downtime. Keys under 24 characters are refused. The audit log records a key's ID (`key-1a2b3c4d`), never the key |
+| **Per-session budgets** | Each MCP session gets its own step budget. Before this, one HTTP client could use up the budget for everyone |
+| **Secrets as files** | The key and PII salt are Docker secrets (`RETAIL_MCP_*_FILE`), not environment variables, so `docker inspect` doesn't show them. The fixed salt keeps hashes stable across restarts |
+| **Container** | Runs as uid 10001, not root. Read-only filesystem except the audit-log volume and a 600 MB tmpfs for DuckDB's spill files. No Linux capabilities, no privilege escalation. Memory 3 GB, 2 CPUs, 128 processes. The database file is root-owned and read-only |
+| **Network** | The port is bound to `127.0.0.1` on the host, so the server isn't reachable from the network |
+| **Image** | Multi-stage: no compilers or source tree at runtime. Only the package and two data scripts go into the build context (`.dockerignore` excludes everything else, `.env` and `secrets/` included). Health check on `/healthz` |
+
+CI builds the image and runs it with compose. It then runs the HTTP smoke test from outside,
+checks each hardening setting on the running container, and runs the full red team (862
+attacks) inside it, under the container's real memory and filesystem limits. All 862 hold,
+with the server using about 110 MB.
+
+Still needed before exposing it beyond your machine:
+- **TLS:** a reverse proxy (Caddy, nginx) in front, since keys over plain HTTP can be read
+  on the network.
+- **Rate limiting:** at that proxy.
+- **OAuth** instead of shared keys for many users. The MCP SDK has a `TokenVerifier` hook.
+- **Your own data:** the image bakes in the synthetic 50K-order warehouse; mount your own
+  at `/data/warehouse.duckdb`.
+
+The image builds without any cloud account. Pushing it to a registry and deploying are left
+for later.
+
 ## Project layout
 
 ```
@@ -310,6 +356,7 @@ src/retail_mcp/
   warehouse.py           read-only connection, timeout, capped/masked queries
   config.py              all limits, env-configurable
   observability.py       audit log, OpenTelemetry spans, `retail-mcp report`
+  http_app.py            HTTP hosting: API-key gate, /healthz, refuses unsafe configs
   guardrails/
     sql_validator.py     AST-based SQL policy
     limits.py            step budget, PII masking
@@ -342,7 +389,11 @@ evals/                   golden question set (305 questions), eval docs
       latency, blocks, security events); the red team checks the log for leaks
 - [ ] **Observability, next:** metrics endpoint and dashboards, LLM cost per 1K questions from
       eval traces
-- [ ] **Production:** FastAPI admin API, Docker, Cloud Run deploy, live demo
+- [x] **Production (local):** HTTP mode with API keys, per-session step budgets, hardened
+      Docker image and compose (non-root, read-only, no capabilities, resource limits,
+      secrets as files), tested in CI from outside and with the red team inside
+- [ ] **Production (cloud):** TLS proxy, rate limiting, OAuth, registry and a hosted demo.
+      Not started on purpose: no cloud spend for now
 - [ ] **Chart tool:** Vega-Lite specs from analysis results
 
 ## Data

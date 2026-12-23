@@ -35,6 +35,15 @@ from .observability import db_span
 CONNECTION_CONFIG = {"enable_external_access": False}
 
 
+def connection_config(settings: Settings) -> dict[str, str | bool]:
+    """CONNECTION_CONFIG plus the temp folder, which DuckDB only accepts at connect time once
+    external access is off."""
+    config: dict[str, str | bool] = dict(CONNECTION_CONFIG)
+    if settings.temp_dir:
+        config["temp_directory"] = settings.temp_dir
+    return config
+
+
 class QueryTimeout(RuntimeError):
     pass
 
@@ -136,9 +145,9 @@ class Warehouse:
         # read_only=True: even SQL that slipped past the validator cannot write.
         # No filesystem/network access from SQL, and the agent can't SET it back on.
         self.raw_con = duckdb.connect(str(settings.db_path), read_only=True,
-                                      config=dict(CONNECTION_CONFIG))
+                                      config=connection_config(settings))
         self.con = duckdb.connect(str(settings.db_path), read_only=True,
-                                  config=dict(CONNECTION_CONFIG))
+                                  config=connection_config(settings))
         # Memory and temp-file limits: DuckDB's defaults (80% of RAM, temp files up to 90% of
         # free disk) let one query exhaust the machine. Set after connecting rather than in
         # `config`, so other read-only connections to the file in this process still open; then
