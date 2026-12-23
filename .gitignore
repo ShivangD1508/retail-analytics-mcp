@@ -11,3 +11,5 @@ data/*.duckdb.wal
 # local agent settings (machine paths, permissions)
 .claude/settings.local.json
 evals/runs/
+# audit log of tool calls (retail-mcp report)
+logs/

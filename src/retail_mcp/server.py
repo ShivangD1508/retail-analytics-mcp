@@ -2,16 +2,23 @@
 
 Run:  retail-mcp            (stdio, for Claude Code / Claude Desktop / Cursor)
       retail-mcp --http     (streamable HTTP on :8000/mcp)
+      retail-mcp report     (summarize the audit log: latency, blocks, security events)
 """
 
 from __future__ import annotations
 
 import argparse
 import functools
+import inspect
+import itertools
+import json
 import logging
+import sys
 import time
+import uuid
 from collections.abc import Callable
 from datetime import date
+from pathlib import Path
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
@@ -19,6 +26,9 @@ from mcp.server.mcpserver import MCPServer
 from .config import Settings, get_settings
 from .guardrails.limits import StepBudget, StepBudgetExceeded
 from .guardrails.sql_validator import SQLValidationError
+from .observability import AuditLog, annotate_span, read_events, setup_tracing, tool_event
+from .observability import report as audit_report
+from .observability import summarize as audit_summary
 from .tools import analysis, schema
 from .warehouse import QueryTimeout, Warehouse
 
@@ -90,26 +100,48 @@ def build_server(settings: Settings | None = None) -> MCPServer:
     budget = StepBudget(settings.step_budget)
     mcp = MCPServer("retail-analytics", instructions=instructions_for(settings), version="0.1.0")
 
+    audit = AuditLog(settings.audit_log)
+    session = uuid.uuid4().hex[:8]  # one server instance serves one MCP session
+    seq = itertools.count(1)
+
     def guarded(fn: Callable[..., dict]) -> Callable[..., dict]:
-        """Wrap every tool: spend budget, time it, turn guardrail violations into agent feedback."""
+        """Wrap every tool: spend budget, time it, turn guardrail violations into agent
+        feedback, and record the call (audit log, trace span, stderr log line)."""
+        sig = inspect.signature(fn)
 
         @functools.wraps(fn)
         def wrapper(*args: Any, **kwargs: Any) -> dict:
             t0 = time.perf_counter()
-            status = "error"
+            n = next(seq)
+            call_id = f"{session}-{n}"
+            status, result, error = "error", None, None
             try:
                 remaining = budget.spend(fn.__name__)
                 result = fn(*args, **kwargs)
-                result["_meta"] = {"steps_remaining": remaining}
+                result["_meta"] = {"steps_remaining": remaining, "call_id": call_id}
                 status = "ok"
                 return result
             except RECOVERABLE as e:
-                status = f"blocked:{type(e).__name__}"
+                status, error = "blocked", e
                 return {"error": str(e), "error_type": type(e).__name__,
-                        "_meta": {"steps_remaining": budget.remaining}}
+                        "_meta": {"steps_remaining": budget.remaining, "call_id": call_id}}
+            except Exception as e:
+                error = e
+                raise
             finally:
-                log.info("tool=%s status=%s ms=%.1f", fn.__name__, status,
-                         (time.perf_counter() - t0) * 1000)
+                ms = (time.perf_counter() - t0) * 1000
+                try:
+                    bound = sig.bind_partial(*args, **kwargs).arguments
+                except TypeError:
+                    bound = kwargs
+                event = tool_event(session=session, seq=n, tool=fn.__name__, args=bound,
+                                   status=status, ms=ms, steps_remaining=budget.remaining,
+                                   result=result, error=error)
+                audit.write(event)
+                annotate_span(event)
+                log.log(logging.WARNING if status == "error" else logging.INFO,
+                        "call=%s tool=%s status=%s%s ms=%.1f", call_id, fn.__name__, status,
+                        f":{type(error).__name__}" if error else "", ms)
 
         return wrapper
 
@@ -163,18 +195,38 @@ def build_server(settings: Settings | None = None) -> MCPServer:
         return analysis.segment_metrics(wh, dimension, metric, start, end, top_n,
                                         customer_state, ascending)
 
-    mcp.state = {"warehouse": wh, "budget": budget}  # handy for tests
+    mcp.state = {"warehouse": wh, "budget": budget, "session": session,
+                 "audit": audit}  # handy for tests
     return mcp
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Guarded retail-analytics MCP server")
+    ap.add_argument("command", nargs="?", choices=["serve", "report"], default="serve",
+                    help="serve (default) or report: summarize the audit log")
     ap.add_argument("--http", action="store_true", help="serve streamable HTTP instead of stdio")
-    args = ap.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
-    server = build_server()
+    ap.add_argument("--log", type=Path, help="audit log to report on (default: the server's)")
+    ap.add_argument("--json", action="store_true", help="report as JSON")
+    args = ap.parse_args(argv)
+    if args.command == "report":
+        path = args.log or get_settings().audit_log
+        if not path or not path.exists():
+            print(f"No audit log at {path}. Run the server first, or pass --log.",
+                  file=sys.stderr)
+            return 1
+        summary = audit_summary(read_events(path))
+        print(json.dumps(summary, indent=2) if args.json else audit_report(summary))
+        return 0
+    # stderr only: over stdio, stdout carries the MCP protocol
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s",
+                        stream=sys.stderr)
+    tracing = setup_tracing()
+    settings = get_settings()
+    log.info("audit log: %s; tracing: %s", settings.audit_log or "off", tracing or "off")
+    server = build_server(settings)
     server.run("streamable-http" if args.http else "stdio")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

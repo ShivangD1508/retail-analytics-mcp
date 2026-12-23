@@ -68,6 +68,10 @@ class Settings:
     injection_filter: bool = field(
         default_factory=lambda: _flag("RETAIL_MCP_INJECTION_FILTER", True)
     )
+    # JSON Lines audit log of every tool call (see observability.py); never result rows.
+    # RETAIL_MCP_AUDIT_LOG=off disables it.
+    audit_log: Path | None = field(default_factory=lambda: _path_or_off(
+        "RETAIL_MCP_AUDIT_LOG", ROOT / "logs" / "audit.jsonl"))
 
 
 def _flag(name: str, default: bool) -> bool:
@@ -75,6 +79,15 @@ def _flag(name: str, default: bool) -> bool:
     if value is None or value.strip() == "":
         return default
     return value.strip().lower() not in ("0", "false", "no", "off")
+
+
+def _path_or_off(name: str, default: Path) -> Path | None:
+    value = os.getenv(name)
+    if value is None or value.strip() == "":
+        return default
+    if value.strip().lower() in ("0", "false", "no", "off"):
+        return None
+    return Path(value)
 
 
 def get_settings() -> Settings:
