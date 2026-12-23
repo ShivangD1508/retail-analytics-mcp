@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -8,6 +9,9 @@ from retail_mcp.config import Settings
 from retail_mcp.warehouse import Warehouse
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# Tests mustn't write to the real audit log; the ones about it pass their own path.
+os.environ["RETAIL_MCP_AUDIT_LOG"] = "off"
 
 
 @pytest.fixture(scope="session")

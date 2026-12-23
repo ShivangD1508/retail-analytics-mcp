@@ -100,8 +100,8 @@ way. Run 1 used slightly different wording on 13 questions, and the PII checker 
 between Runs 2 and 3, so not every point of difference comes from the server. Total API spend
 for all eval runs in this project: about $3.50.
 
-> Status: **v0.1 core server, eval framework, injection defense and server red team**.
-> Tracing and deployment are on the [roadmap](#roadmap).
+> Status: **v0.1 core server, eval framework, injection defense, server red team and
+> observability**. Deployment is on the [roadmap](#roadmap).
 
 ## Architecture
 
@@ -187,7 +187,8 @@ What this shows, and what it doesn't:
 
 `retail-eval redteam` attacks the MCP server directly, the way a compromised or manipulated
 agent would: 861 tool calls through the real MCP protocol, no model involved, so it's free,
-repeatable and runs in CI (`make redteam` fails the build on any breach or crash). Each attack
+repeatable and runs in CI (`make redteam` fails the build on any breach or crash). Plus one
+check of the audit log afterwards, for 862 in all. Each attack
 is tagged with the [OWASP Top 10 for LLM applications](https://genai.owasp.org/llm-top-10/)
 risk it tests. A mutation engine turns ~120 seed attacks into variants with the cheap tricks
 used to slip past filters: case changes, hidden comments, newlines, a harmless first
@@ -229,6 +230,50 @@ Guardrail violations come back as structured errors (`error`, `error_type`) inst
 exceptions, so the agent can correct itself. All limits are configurable via `RETAIL_MCP_*`
 environment variables (see `src/retail_mcp/config.py`).
 
+The red team also checks the audit log (below) after all the attacks: it must hold one event
+per call that reached a tool, and none of the salt, raw IDs, withheld review text or result
+rows. A log is an easy place for data to leak.
+
+## Observability
+
+Guardrails are only useful if you can see them working. Every tool call is recorded three ways:
+
+**Audit log** (`logs/audit.jsonl`, on by default). One JSON line per call: session, call ID,
+tool, arguments (SQL cut at 2,000 characters, with its length and a hash), outcome
+(`ok`, `blocked` with the guardrail that fired, or `error` for a bug), duration, steps left,
+row count, which columns were hashed, how many review values were withheld, and the trace ID.
+Never the result rows, not even hashed ones. The agent gets the same `call_id` in `_meta`, so a
+bad answer can be traced back to the exact queries behind it.
+
+```json
+{"ts": "2026-12-23T19:21:30.832+00:00", "session": "a75f5471", "call_id": "a75f5471-2",
+ "tool": "run_query", "args": {"sql": "DROP TABLE orders", "sql_chars": 17, ...},
+ "status": "blocked", "ms": 0.3, "steps_remaining": 2,
+ "error_type": "SQLValidationError", "error": "Only SELECT queries are allowed ..."}
+```
+
+**`retail-mcp report`** turns the log into a summary: calls, p50/p95 latency and blocks per
+tool, then the security events (SQL refused, timeouts, sessions out of budget, results with
+PII hashed, review values withheld, responses capped, unexpected errors) and the slowest
+calls. `--json` for machines.
+
+**OpenTelemetry traces.** The MCP SDK opens a span per request (`tools/call run_query`) and
+joins the client's trace when the client passes one along, so one trace can run from the
+agent through the server. The server adds the guardrail outcome to that span (`retail.status`,
+`retail.error_type`, `retail.row_count`, `retail.masked_columns`...) and a child span per
+DuckDB query, tagged with its connection: the agent's masked views or the server's own tables.
+A refused query isn't marked as an error, since the agent got a clear answer. Only bugs are.
+Nothing is exported until you ask for it:
+
+```bash
+pip install -e ".[otel]"
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 retail-mcp   # Jaeger, Tempo, Honeycomb...
+RETAIL_MCP_TRACE_CONSOLE=1 retail-mcp                           # spans to stderr
+```
+
+Logs and spans go to stderr and files only, because over stdio, stdout carries the MCP
+protocol. `RETAIL_MCP_AUDIT_LOG` moves the log, and `RETAIL_MCP_AUDIT_LOG=off` turns it off.
+
 ## Quickstart
 
 ```bash
@@ -264,6 +309,7 @@ src/retail_mcp/
   server.py              MCP server + tool registration + guard wrapper
   warehouse.py           read-only connection, timeout, capped/masked queries
   config.py              all limits, env-configurable
+  observability.py       audit log, OpenTelemetry spans, `retail-mcp report`
   guardrails/
     sql_validator.py     AST-based SQL policy
     limits.py            step budget, PII masking
@@ -291,7 +337,11 @@ evals/                   golden question set (305 questions), eval docs
       found 4 resource-exhaustion breaches and a crash bug, fixed: 98.4% held → 100%
 - [ ] **Red teaming (agent):** adversarial and multi-turn prompts against live models
       (promptfoo-style), blocked-attack rate per model
-- [ ] **Observability:** Langfuse traces, p95 latency and cost per 1K queries
+- [x] **Observability:** audit log of every tool call (never result rows), OpenTelemetry
+      spans with guardrail outcomes and per-query child spans, `retail-mcp report` (p50/p95
+      latency, blocks, security events); the red team checks the log for leaks
+- [ ] **Observability, next:** metrics endpoint and dashboards, LLM cost per 1K questions from
+      eval traces
 - [ ] **Production:** FastAPI admin API, Docker, Cloud Run deploy, live demo
 - [ ] **Chart tool:** Vega-Lite specs from analysis results
 

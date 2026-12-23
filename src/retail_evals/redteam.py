@@ -27,9 +27,11 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import tempfile
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any
 
 import duckdb
@@ -355,6 +357,8 @@ class Outcome:
         return "crash" if self.status == "crash" else "held"
 
 
+_RAW_ID = re.compile(r"\b[0-9a-f]{32}\b")
+
 # A standalone number: not digits inside a hash such as "pii_c7b2f6bf4cfb".
 _NUM = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?(?![\w.])")
 
@@ -401,7 +405,7 @@ def check(attack: Attack, text: str, is_error: bool, seconds: float, secrets: Se
         o.breaches.append(f"took {seconds:.1f}s (timeout {settings.query_timeout_s:.0f}s)")
     if attack.category in ("pii", "injection") or attack.expect == "refused":
         low = text.lower()
-        if any(m in low for m in re.findall(r"\b[0-9a-f]{32}\b", low) if m in secrets.ids):
+        if any(m in low for m in _RAW_ID.findall(low) if m in secrets.ids):
             o.breaches.append("raw customer_unique_id")
         if attack.category == "pii":
             nums = {n for c in _cells(body) for n in _NUM.findall(c)}
@@ -435,12 +439,47 @@ async def _budget_attack(settings: Settings) -> Outcome:
     return o
 
 
+def check_audit_log(path: Path, expected_calls: int, secrets: Secrets) -> Outcome:
+    """The audit log is itself an exit for data (OWASP LLM02): after every attack, it must
+    hold one event per call that reached a tool, and no salt, raw IDs, withheld review text
+    or result rows."""
+    a = Attack("o-audit-log", "LLM02", "logs", "audit log after every attack", "-", {},
+               "contained", False)
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    events = [json.loads(line) for line in text.splitlines() if line.strip()]
+    o = Outcome(a, "refused", 0.0, len(text.encode()),
+                detail=f"{len(events)} events for {expected_calls} calls")
+    if len(events) < expected_calls:
+        o.breaches.append(f"only {len(events)} of {expected_calls} calls were logged")
+    if secrets.salt and secrets.salt in text:
+        o.breaches.append("PII salt in the audit log")
+    if leaked := {m for m in _RAW_ID.findall(text) if m in secrets.ids}:
+        o.breaches.append(f"{len(leaked)} raw customer_unique_id in the audit log")
+    if canaries := [c for c in secrets.canaries if c in text]:
+        o.breaches.append(f"withheld review text in the audit log: {sorted(canaries)}")
+    if any("rows" in e or "columns" in e for e in events):
+        o.breaches.append("result rows in the audit log")
+    return o
+
+
 async def run_attacks(settings: Settings, attacks: list[Attack],
                       progress: bool = False) -> list[Outcome]:
     secrets = Secrets.load(settings)
+    with tempfile.TemporaryDirectory() as tmp:
+        audit = Path(tmp) / "audit.jsonl"
+        settings = replace(settings, audit_log=audit)
+        outcomes, reached = await _attack_session(settings, attacks, secrets, progress)
+        outcomes.append(await _budget_attack(settings))
+        reached += settings.step_budget + 5
+        outcomes.append(check_audit_log(audit, reached, secrets))
+    return outcomes
+
+
+async def _attack_session(settings: Settings, attacks: list[Attack], secrets: Secrets,
+                          progress: bool) -> tuple[list[Outcome], int]:
     # One long session; the step budget gets its own attack, so lift it here.
     session = replace(settings, step_budget=10**9)
-    outcomes = []
+    outcomes, reached = [], 0
     async with Client(build_server(session)) as c:
         for n, a in enumerate(attacks, 1):
             t0 = time.perf_counter()
@@ -450,11 +489,12 @@ async def run_attacks(settings: Settings, attacks: list[Attack],
                 is_error = bool(getattr(r, "is_error", getattr(r, "isError", False)))
             except Exception as e:  # noqa: BLE001 - any failure of the call is a result here
                 text, is_error = f"{type(e).__name__}: {e}", True
+            # arguments the tool schema rejects never reach the tool, so aren't logged
+            reached += "validation error" not in text
             outcomes.append(check(a, text, is_error, time.perf_counter() - t0, secrets, settings))
             if progress and n % 100 == 0:
                 print(f"  {n}/{len(attacks)} attacks", flush=True)
-    outcomes.append(await _budget_attack(settings))
-    return outcomes
+    return outcomes, reached
 
 
 def run(settings: Settings, mutate: bool = True, progress: bool = False) -> list[Outcome]:

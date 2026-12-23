@@ -27,6 +27,7 @@ from .config import Settings
 from .guardrails.injection import UNTRUSTED_NOTE, WITHHELD, filter_sql
 from .guardrails.limits import mask_pii, pii_hash_sql
 from .guardrails.sql_validator import SQLValidationError, validate_sql
+from .observability import db_span
 
 # Every in-process connection to the warehouse file must use this config: DuckDB refuses a
 # second connection to one file with different settings. Limits are set (and locked) with SET
@@ -204,11 +205,15 @@ class Warehouse:
         """Execute with a wall-clock timeout (DuckDB has none built in, so we interrupt)."""
         con = con or self.raw_con
         timer = threading.Timer(self.settings.query_timeout_s, con.interrupt)
-        with self._lock:
+        which = "agent" if con is self.con else "trusted"
+        with self._lock, db_span(sql, which) as span:
             timer.start()
             try:
-                return con.execute(sql, params or []).df()
+                df = con.execute(sql, params or []).df()
+                span.set_attribute("db.response.returned_rows", len(df))
+                return df
             except duckdb.InterruptException as e:
+                span.set_attribute("error.type", "timeout")
                 raise QueryTimeout(
                     f"Query exceeded {self.settings.query_timeout_s}s and was stopped. "
                     "Add filters or aggregate first."

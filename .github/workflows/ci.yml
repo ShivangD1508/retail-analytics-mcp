@@ -22,6 +22,7 @@ jobs:
       - run: make test
       - run: make data ORDERS=20000
       - run: make smoke
+      - run: retail-mcp report   # the smoke test's calls, from the audit log
       - run: make eval-answer-keys
       - run: make redteam
 
