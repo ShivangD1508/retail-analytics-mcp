@@ -1,4 +1,4 @@
-.PHONY: setup data warehouse golden test smoke eval-answer-keys eval-claude eval-openai lint serve all
+.PHONY: setup data warehouse golden test smoke redteam eval-answer-keys eval-claude eval-openai lint serve all
 
 ORDERS ?= 50000
 MODEL ?= claude-opus-5-5
@@ -23,6 +23,10 @@ test:
 
 smoke:
 	python scripts/smoke_test.py
+
+# ~860 attacks straight at the MCP server (free, no model): any breach or crash fails
+redteam:
+	retail-eval redteam --max-breaches 0 --max-crashes 0 --out evals/runs/redteam.json
 
 # Scripted "perfect" agents: must score 100%, else a question, guardrail, scorer or tool is broken
 eval-answer-keys:
