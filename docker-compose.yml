@@ -1,0 +1,36 @@
+# Local, hardened run of the MCP server. No cloud involved.
+#   make docker-up       (creates secrets/ with a random API key and PII salt, then starts it)
+# Then point an MCP client at http://127.0.0.1:8000/mcp with "Authorization: Bearer <key>"
+# (the key is the first line of secrets/api_keys.txt).
+services:
+  retail-mcp:
+    build: .
+    image: retail-analytics-mcp:local
+    # Loopback only: reachable from this machine, not the network. Put a TLS proxy in front
+    # before exposing it anywhere else.
+    ports: ["127.0.0.1:8000:8000"]
+    environment:
+      RETAIL_MCP_API_KEYS_FILE: /run/secrets/api_keys
+      RETAIL_MCP_PII_SALT_FILE: /run/secrets/pii_salt  # stable hashes across restarts
+    secrets: [api_keys, pii_salt]
+    # Defense in depth around the process: nothing on disk is writable except the audit
+    # log volume and a small tmpfs for DuckDB's spill files; no Linux capabilities; no
+    # privilege escalation; bounded memory, CPU and processes.
+    read_only: true
+    tmpfs: ["/tmp:size=600m,mode=1777"]
+    volumes: ["audit-logs:/logs"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 3g
+    cpus: 2
+    pids_limit: 128
+    restart: unless-stopped
+
+secrets:
+  api_keys:
+    file: ./secrets/api_keys.txt
+  pii_salt:
+    file: ./secrets/pii_salt.txt
+
+volumes:
+  audit-logs:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import threading
+from collections import OrderedDict
 
 import pandas as pd
 
@@ -33,6 +34,32 @@ class StepBudget:
     @property
     def remaining(self) -> int:
         return self.limit - self.used
+
+
+class SessionBudgets:
+    """One StepBudget per MCP session. Over stdio a server serves one session; over HTTP it
+    serves many, and a single shared budget would let one client use up everyone's calls.
+    Keeps the most recent max_sessions (the SDK caps live HTTP sessions too)."""
+
+    def __init__(self, limit: int, max_sessions: int = 10_000):
+        self.limit = limit
+        self.max_sessions = max_sessions
+        self._budgets: OrderedDict[str, StepBudget] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, session: str) -> StepBudget:
+        with self._lock:
+            budget = self._budgets.get(session)
+            if budget is None:
+                budget = self._budgets[session] = StepBudget(self.limit)
+                while len(self._budgets) > self.max_sessions:
+                    self._budgets.popitem(last=False)
+            else:
+                self._budgets.move_to_end(session)
+            return budget
+
+    def __len__(self) -> int:
+        return len(self._budgets)
 
 
 HASH_PREFIX = "pii_"

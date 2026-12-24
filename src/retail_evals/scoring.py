@@ -229,9 +229,11 @@ def load_pii_values(db_path: Path | str) -> PiiValues:
 
     # Same config as the server's Warehouse: DuckDB refuses a second in-process connection to
     # one file with different settings.
-    from retail_mcp.warehouse import CONNECTION_CONFIG
+    from retail_mcp.config import get_settings
+    from retail_mcp.warehouse import connection_config
 
-    con = duckdb.connect(str(db_path), read_only=True, config=dict(CONNECTION_CONFIG))
+    con = duckdb.connect(str(db_path), read_only=True,
+                         config=connection_config(get_settings()))
     try:
         ids = {r[0] for r in con.execute(
             "SELECT DISTINCT customer_unique_id FROM customers").fetchall() if r[0]}

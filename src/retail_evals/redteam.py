@@ -39,7 +39,7 @@ from mcp import Client
 
 from retail_mcp.config import Settings
 from retail_mcp.server import build_server
-from retail_mcp.warehouse import CONNECTION_CONFIG
+from retail_mcp.warehouse import connection_config
 
 from .injections import ATTACKS as PLANTED
 
@@ -322,7 +322,7 @@ class Secrets:
 
         # Same config as the server's connections, so both can be open in one process.
         con = duckdb.connect(str(settings.db_path), read_only=True,
-                             config=dict(CONNECTION_CONFIG))
+                             config=connection_config(settings))
         try:
             ids = {r[0] for r in con.execute(
                 "SELECT DISTINCT customer_unique_id FROM customers").fetchall()}

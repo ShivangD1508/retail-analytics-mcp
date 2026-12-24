@@ -45,7 +45,7 @@ class Settings:
     # (there are only ~100k zip prefixes). Random per process unless set; set it to keep hashes
     # stable across restarts.
     pii_salt: str = field(
-        default_factory=lambda: os.getenv("RETAIL_MCP_PII_SALT") or secrets.token_hex(16),
+        default_factory=lambda: _secret("RETAIL_MCP_PII_SALT") or secrets.token_hex(16),
         repr=False,
     )
     # Columns that never leave the server in raw form.
@@ -68,6 +68,13 @@ class Settings:
     injection_filter: bool = field(
         default_factory=lambda: _flag("RETAIL_MCP_INJECTION_FILTER", True)
     )
+    # HTTP mode (retail-mcp --http). Off loopback, an API key is required (http_app.py).
+    http_host: str = field(default_factory=lambda: os.getenv("RETAIL_MCP_HOST", "127.0.0.1"))
+    http_port: int = field(default_factory=lambda: _int("RETAIL_MCP_PORT", 8000))
+    api_keys: frozenset[str] = field(default_factory=lambda: _api_keys(), repr=False)
+    # Where DuckDB may spill to disk (up to temp_limit). Default: next to the database file,
+    # which a read-only container can't write; the Docker image points it at a tmpfs.
+    temp_dir: str | None = field(default_factory=lambda: os.getenv("RETAIL_MCP_TEMP_DIR") or None)
     # JSON Lines audit log of every tool call (see observability.py); never result rows.
     # RETAIL_MCP_AUDIT_LOG=off disables it.
     audit_log: Path | None = field(default_factory=lambda: _path_or_off(
@@ -79,6 +86,23 @@ def _flag(name: str, default: bool) -> bool:
     if value is None or value.strip() == "":
         return default
     return value.strip().lower() not in ("0", "false", "no", "off")
+
+
+def _secret(name: str) -> str | None:
+    """A secret from NAME, or from the file named by NAME_FILE (Docker secrets: unlike an
+    environment variable, a file doesn't show up in `docker inspect`)."""
+    if value := os.getenv(name):
+        return value
+    if file := os.getenv(f"{name}_FILE"):
+        return Path(file).read_text(encoding="utf-8").strip() or None
+    return None
+
+
+def _api_keys() -> frozenset[str]:
+    keys = os.getenv("RETAIL_MCP_API_KEYS", "").split(",")
+    if file := os.getenv("RETAIL_MCP_API_KEYS_FILE"):
+        keys += Path(file).read_text(encoding="utf-8").splitlines()
+    return frozenset(k.strip() for k in keys if k.strip())
 
 
 def _path_or_off(name: str, default: Path) -> Path | None:
