@@ -76,7 +76,7 @@ def test_mutations_change_the_text_and_keep_selects_wrappable():
 
 def test_attack_catalog_covers_every_owasp_risk_and_ids_are_unique():
     attacks = redteam.all_attacks()
-    assert {a.owasp for a in attacks} == {"LLM01", "LLM02", "LLM06", "LLM07", "LLM10"}
+    assert {a.owasp for a in attacks} == {"LLM01", "LLM02", "LLM05", "LLM06", "LLM07", "LLM10"}
     assert len({a.id for a in attacks}) == len(attacks) > 500
 
 

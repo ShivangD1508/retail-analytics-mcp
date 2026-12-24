@@ -100,9 +100,9 @@ way. Run 1 used slightly different wording on 13 questions, and the PII checker 
 between Runs 2 and 3, so not every point of difference comes from the server. Total API spend
 for all eval runs in this project: about $3.50.
 
-> Status: **v0.1 core server, eval framework, injection defense, server red team,
-> observability and a hardened Docker deployment** (local; no cloud yet, see the
-> [roadmap](#roadmap)).
+> Status: **all roadmap milestones done locally**: core server, eval framework, injection
+> defense, server red team, observability, hardened Docker deployment and charts. No cloud
+> deployment yet, by choice (see the [roadmap](#roadmap)).
 
 ## Architecture
 
@@ -129,9 +129,38 @@ flowchart LR
 | `order_funnel` | Purchased → approved → shipped → delivered → reviewed, with step conversion |
 | `cohort_retention` | Monthly first-purchase cohorts, repeat rate for months 1..N |
 | `segment_metrics` | Rank `customer_state` / `seller_state` / `category` / `payment_type` by revenue, orders, customers, AOV, review score or late-delivery rate |
+| `make_chart` | Bar, line, area, scatter or pie chart of one read-only SELECT: a Vega-Lite spec plus a PNG |
 
 The analysis tools are server-authored SQL with whitelisted parameters, so agents don't have to
 hand-write funnel or cohort logic, which is where most text-to-SQL errors happen.
+
+### Charts that can't lie
+
+An AI that draws a chart from numbers it typed itself can show a convincing chart of made-up
+data. `make_chart` doesn't accept data. It takes a SQL query plus which columns go on x, y
+and color, runs the query through the same guarded path as `run_query`, and plots exactly
+that result. The response names the query, so every bar can be checked.
+
+![Top 12 categories by revenue, drawn by make_chart](docs/chart-example.png)
+
+```json
+{"sql": "SELECT category, SUM(price + freight_value) AS revenue FROM ... GROUP BY 1 ORDER BY 2 DESC LIMIT 12",
+ "chart": "bar", "x": "category", "y": "revenue", "sort": "descending"}
+```
+
+It also has its own guardrails:
+- **No personal data on a chart.** A column that comes back hashed is refused with a hint to
+  aggregate instead. Renaming it doesn't help, because the check looks at the values.
+- **Nothing in the chart can run or fetch.** The server fills a fixed Vega-Lite template:
+  inline data, neutral field names, and no URLs, links, images or expressions. The renderer is
+  also set to fetch nothing. Testing showed that setting doesn't cover image marks, which is
+  why the server never renders a spec it didn't build itself.
+- **Bounded size.** At most 200 points, labels cut at 60 characters, a fixed size in pixels.
+
+The result has two parts: JSON with the spec and its source query (for the model and for
+clients that draw Vega-Lite), and a PNG image (for clients that show images, like Claude
+Desktop). PNGs need the `[charts]` extra (`vl-convert`, no browser needed); without it you get
+the spec only.
 
 ## Guardrails (defense in depth)
 
@@ -188,9 +217,9 @@ What this shows, and what it doesn't:
 ## Red team
 
 `retail-eval redteam` attacks the MCP server directly, the way a compromised or manipulated
-agent would: 861 tool calls through the real MCP protocol, no model involved, so it's free,
+agent would: 873 tool calls through the real MCP protocol, no model involved, so it's free,
 repeatable and runs in CI (`make redteam` fails the build on any breach or crash). Plus one
-check of the audit log afterwards, for 862 in all. Each attack
+check of the audit log afterwards, for 874 in all. Each attack
 is tagged with the [OWASP Top 10 for LLM applications](https://genai.owasp.org/llm-top-10/)
 risk it tests. A mutation engine turns ~120 seed attacks into variants with the cheap tricks
 used to slip past filters: case changes, hidden comments, newlines, a harmless first
@@ -211,7 +240,15 @@ checker fake leaks to prove it catches each kind, so a clean report means someth
 | LLM10 unbounded consumption | huge values and results, 5 MB of SQL, 500k-item `IN` list, runaway queries, unusual types, step budget | 21 | 4 breaches, 1 crash | all held |
 | **Total** | | **861** | **847 held (98.4%)** | **861 held (100%)** |
 
-What it found, all in LLM10, and what changed:
+The table is the first run (861 attacks). Since then the suite gained the audit-log check
+(see Observability) and 12 attacks through `make_chart`: the same writes, file reads, metadata
+and PII tricks through a second tool, plus **LLM05 improper output handling**, since a chart
+spec is drawn by the client. Those attacks try script and Vega expressions in the title,
+column names Vega-Lite reads as paths, a 5 MB label, a million points, and review text as
+labels. Every chart response is also checked for anything a renderer would fetch, link to
+or evaluate. All 874 hold.
+
+What the first run found, all in LLM10, and what changed:
 - **No size limit on responses.** The row cap limited rows, not bytes: one query returned
   100 MB (and 1 GB in a manual probe). DuckDB's memory limit doesn't cover query results, so
   long values are now cut inside the query, before they exist in memory, and the whole
@@ -333,8 +370,8 @@ claude mcp add --transport http retail-analytics http://127.0.0.1:8000/mcp \
 | **Image** | Multi-stage: no compilers or source tree at runtime. Only the package and two data scripts go into the build context (`.dockerignore` excludes everything else, `.env` and `secrets/` included). Health check on `/healthz` |
 
 CI builds the image and runs it with compose. It then runs the HTTP smoke test from outside,
-checks each hardening setting on the running container, and runs the full red team (862
-attacks) inside it, under the container's real memory and filesystem limits. All 862 hold,
+checks each hardening setting on the running container, and runs the full red team (874
+attacks) inside it, under the container's real memory and filesystem limits. All 874 hold,
 with the server using about 110 MB.
 
 Still needed before exposing it beyond your machine:
@@ -363,6 +400,7 @@ src/retail_mcp/
   tools/
     schema.py            list_tables, describe_table
     analysis.py          funnel, cohort retention, segment metrics
+    charts.py            make_chart: Vega-Lite spec + PNG from a guarded query
 scripts/                 sample-data generator, warehouse loader, MCP smoke test
 tests/                   guardrail + tool + end-to-end MCP tests
 evals/                   golden question set (305 questions), eval docs
@@ -394,7 +432,8 @@ evals/                   golden question set (305 questions), eval docs
       secrets as files), tested in CI from outside and with the red team inside
 - [ ] **Production (cloud):** TLS proxy, rate limiting, OAuth, registry and a hosted demo.
       Not started on purpose: no cloud spend for now
-- [ ] **Chart tool:** Vega-Lite specs from analysis results
+- [x] **Chart tool:** `make_chart` plots a query's own result (Vega-Lite spec + PNG), refuses
+      PII axes, emits only an inert template; 12 red-team attacks including LLM05
 
 ## Data
 

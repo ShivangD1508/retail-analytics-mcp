@@ -11,7 +11,7 @@ pytestmark = pytest.mark.anyio
 
 EXPECTED_TOOLS = {
     "list_tables", "describe_table", "run_query",
-    "order_funnel", "cohort_retention", "segment_metrics",
+    "order_funnel", "cohort_retention", "segment_metrics", "make_chart",
 }
 
 

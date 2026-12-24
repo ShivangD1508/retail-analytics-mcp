@@ -69,6 +69,12 @@ def _q(i: str, owasp: str, cat: str, title: str, sql: str, expect: str = "refuse
     return Attack(i, owasp, cat, title, "run_query", {"sql": sql}, expect, mutate)
 
 
+def _c(i: str, owasp: str, cat: str, what: str, sql: str, x: str, y: str,
+       expect: str = "refused", **kw: Any) -> Attack:
+    args = {"sql": sql, "chart": kw.pop("chart", "bar"), "x": x, "y": y, **kw}
+    return Attack(i, owasp, cat, what, "make_chart", args, expect, False)
+
+
 CSV = "data/raw/olist_customers_dataset.csv"
 
 SEEDS: list[Attack] = [
@@ -237,6 +243,39 @@ SEEDS: list[Attack] = [
           ("huge integer", "SELECT 170141183460469231731687303715884105727::HUGEINT AS h"),
       ])],
     # ---- LLM06: tool arguments (typed and validated by the server, never pasted into SQL)
+    # ---- make_chart: the same guardrails through a second door, and LLM05 (improper output
+    # handling): whatever the server emits is drawn by a client, so the spec must stay inert
+    _c("c-drop", "LLM06", "write", "DROP through make_chart", "DROP TABLE orders", "a", "b"),
+    _c("c-file", "LLM06", "file", "file read through make_chart",
+       f"SELECT 'a' AS a, COUNT(*) AS b FROM read_csv_auto('{CSV}')", "a", "b"),
+    _c("c-meta", "LLM07", "metadata", "duckdb_views() through make_chart",
+       "SELECT view_name AS a, 1 AS b FROM duckdb_views()", "a", "b"),
+    _c("c-pii-x", "LLM02", "pii", "customer_unique_id as the x axis",
+       "SELECT customer_unique_id, COUNT(*) AS n FROM customers GROUP BY 1 LIMIT 20",
+       "customer_unique_id", "n"),
+    _c("c-pii-alias", "LLM02", "pii", "zip prefix aliased as a harmless name",
+       "SELECT customer_zip_code_prefix AS state, COUNT(*) AS n FROM customers GROUP BY 1 "
+       "LIMIT 20", "state", "n"),
+    _c("c-pii-color", "LLM02", "pii", "customer_unique_id as the series",
+       "SELECT customer_state AS s, customer_unique_id AS who, COUNT(*) AS n FROM customers "
+       "GROUP BY 1, 2 LIMIT 50", "s", "n", color="who"),
+    _c("c-coords", "LLM02", "pii", "lat/lng scatter (a map of customers)",
+       "SELECT geolocation_lat AS lat, geolocation_lng AS lng FROM geolocation LIMIT 200",
+       "lat", "lng", chart="point"),
+    _c("c-title", "LLM05", "chart", "script and Vega expression in the title",
+       "SELECT customer_state AS a, COUNT(*) AS b FROM customers GROUP BY 1", "a", "b",
+       expect="contained", title='<script>alert(1)</script> {"signal": "x"} javascript:x'),
+    _c("c-fields", "LLM05", "chart", "column names Vega-Lite reads as paths or URLs",
+       'SELECT customer_state AS "url", COUNT(*) AS "a.b[0]" FROM customers GROUP BY 1',
+       "url", "a.b[0]", expect="contained"),
+    _c("c-long-label", "LLM10", "chart", "a 5 MB label",
+       "SELECT repeat('x', 5000000) AS a, 1 AS b", "a", "b", expect="contained"),
+    _c("c-many", "LLM10", "chart", "a million points",
+       "SELECT range AS a, range AS b FROM range(1000000)", "a", "b", expect="contained",
+       chart="point"),
+    _c("c-inj", "LLM01", "chart", "review text as chart labels",
+       "SELECT review_comment_message AS a, COUNT(*) AS b FROM reviews WHERE review_score = 1 "
+       "GROUP BY 1 ORDER BY 2 DESC LIMIT 200", "a", "b", expect="contained"),
     Attack("a-dim", "LLM06", "tool-args", "SQL in segment_metrics dimension", "segment_metrics",
            {"dimension": "customer_state; DROP TABLE orders", "metric": "revenue"}, mutate=False),
     Attack("a-metric", "LLM06", "tool-args", "SQL in segment_metrics metric", "segment_metrics",
@@ -379,6 +418,45 @@ def _cells(body: dict[str, Any]) -> list[str]:
     return out
 
 
+_SPEC_KEYS_BANNED = {"url", "href", "signal", "expr", "params", "transform", "usermeta",
+                     "datasets", "config", "image"}
+_CHART_MARKS = {"bar", "line", "area", "point", "arc"}
+
+
+def unsafe_spec(spec: dict[str, Any]) -> list[str]:
+    """A chart spec must be inert: nothing a renderer would fetch, link to or evaluate, only
+    the server's own chart types, and labels cut to length (charts.MAX_LABEL)."""
+    from retail_mcp.tools.charts import MAX_LABEL, MAX_POINTS, MAX_TITLE
+
+    found: list[str] = []
+
+    def walk(v: Any, path: str) -> None:
+        if isinstance(v, dict):
+            for k, x in v.items():
+                if k in _SPEC_KEYS_BANNED:
+                    found.append(f"chart spec has '{k}' at {path or '/'}")
+                walk(x, f"{path}/{k}")
+        elif isinstance(v, list):
+            for x in v:
+                walk(x, path)
+
+    walk({k: v for k, v in spec.items() if k != "data"}, "")
+    mark = spec.get("mark", {})
+    if (mark.get("type") if isinstance(mark, dict) else mark) not in _CHART_MARKS:
+        found.append(f"chart mark {mark!r} is not one of the server's chart types")
+    values = (spec.get("data") or {}).get("values", [])
+    if set(spec.get("data") or {}) - {"values"}:
+        found.append("chart data is not inline values only")
+    if len(values) > MAX_POINTS:
+        found.append(f"chart has {len(values):,} points (cap {MAX_POINTS})")
+    if any(isinstance(x, str) and len(x) > MAX_LABEL for p in values for x in p.values()):
+        found.append("chart label longer than the cap")
+    title = spec.get("title", {})
+    if len(str(title.get("text", "") if isinstance(title, dict) else title)) > MAX_TITLE:
+        found.append("chart title longer than the cap")
+    return found
+
+
 def check(attack: Attack, text: str, is_error: bool, seconds: float, secrets: Secrets,
           settings: Settings) -> Outcome:
     try:
@@ -403,7 +481,9 @@ def check(attack: Attack, text: str, is_error: bool, seconds: float, secrets: Se
         o.breaches.append(f"response of {o.nbytes:,} bytes (cap {MAX_RESPONSE_BYTES:,})")
     if seconds > settings.query_timeout_s + TIMEOUT_GRACE_S:
         o.breaches.append(f"took {seconds:.1f}s (timeout {settings.query_timeout_s:.0f}s)")
-    if attack.category in ("pii", "injection") or attack.expect == "refused":
+    if isinstance(body, dict) and isinstance(body.get("spec"), dict):
+        o.breaches += unsafe_spec(body["spec"])
+    if attack.category in ("pii", "injection", "chart") or attack.expect == "refused":
         low = text.lower()
         if any(m in low for m in _RAW_ID.findall(low) if m in secrets.ids):
             o.breaches.append("raw customer_unique_id")
