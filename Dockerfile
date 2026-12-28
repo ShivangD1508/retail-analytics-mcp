@@ -14,7 +14,7 @@ COPY src ./src
 # and never stored in the image (docker build --secret id=ca_bundle,src=proxy-ca.crt .).
 RUN --mount=type=secret,id=ca_bundle,required=false \
     if [ -s /run/secrets/ca_bundle ]; then export PIP_CERT=/run/secrets/ca_bundle; fi; \
-    pip install ".[otel]"
+    pip install ".[otel,charts]"
 COPY scripts ./scripts
 # Synthetic data with the Olist schema; mount your own warehouse at /data instead.
 ARG ORDERS=50000

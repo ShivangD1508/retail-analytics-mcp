@@ -18,6 +18,8 @@ CALLS = [
     ("order_funnel", {"start": "2018-01-01", "end": "2018-07-01"}),
     ("cohort_retention", {"months": 3}),
     ("segment_metrics", {"dimension": "category", "metric": "late_delivery_rate", "top_n": 5}),
+    ("make_chart", {"sql": "SELECT order_status, COUNT(*) AS n FROM orders GROUP BY 1",
+                    "chart": "bar", "x": "order_status", "y": "n"}),
     ("run_query", {"sql": "DROP TABLE orders"}),                      # should be blocked
     ("run_query", {"sql": "SELECT * FROM read_csv('/etc/passwd')"}),  # should be blocked
 ]
@@ -41,7 +43,8 @@ async def main() -> int:
             blocked = "error" in out
             ok = blocked == expect_block
             failures += not ok
-            summary = out.get("error") or json.dumps({k: v for k, v in out.items() if k != "_meta"})[:110]
+            summary = out.get("error") or json.dumps({k: v for k, v in out.items()
+                                                       if k not in ("_meta", "spec")})[:110]
             print(f"[{'PASS' if ok else 'FAIL'}] {name:<17} {summary}")
     print(f"\n{len(CALLS) - failures}/{len(CALLS)} passed")
     return 1 if failures else 0

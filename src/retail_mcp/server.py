@@ -21,9 +21,11 @@ import uuid
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.utilities.types import Image
+from mcp_types import CallToolResult, TextContent
 
 from .config import Settings, get_settings
 from .guardrails.limits import SessionBudgets, StepBudgetExceeded
@@ -31,7 +33,7 @@ from .guardrails.sql_validator import SQLValidationError
 from .observability import AuditLog, annotate_span, read_events, setup_tracing, tool_event
 from .observability import report as audit_report
 from .observability import summarize as audit_summary
-from .tools import analysis, schema
+from .tools import analysis, charts, schema
 from .warehouse import QueryTimeout, Warehouse
 
 log = logging.getLogger("retail_mcp")
@@ -40,6 +42,8 @@ _BASE_INSTRUCTIONS = """\
 Retail analytics over a Brazilian e-commerce marketplace (Olist schema, 2016-2018).
 Start with list_tables / describe_table. Prefer order_funnel, cohort_retention and
 segment_metrics over hand-written SQL; use run_query only for questions they don't cover.
+To show a chart, call make_chart with the SQL that computes it: the server plots the query's
+own result, so never type numbers into a chart yourself.
 All access is read-only, results are capped, PII columns are hashed, and each session has a
 tool-call budget.{untrusted}
 
@@ -232,6 +236,32 @@ def build_server(settings: Settings | None = None) -> MCPServer:
         on record: use run_query for those."""
         return analysis.segment_metrics(wh, dimension, metric, start, end, top_n,
                                         customer_state, ascending)
+
+    @guarded
+    def make_chart(sql: str, chart: charts.ChartType, x: str, y: str, color: str | None = None,
+                   title: str | None = None,
+                   sort: Literal["none", "ascending", "descending"] = "none") -> dict:
+        return charts.make_chart(wh, sql, chart, x, y, color, title, sort)
+
+    @mcp.tool(name="make_chart", annotations=read_only)
+    def make_chart_tool(sql: str, chart: charts.ChartType, x: str, y: str,
+                        color: str | None = None, title: str | None = None,
+                        sort: Literal["none", "ascending", "descending"] = "none"
+                        ) -> CallToolResult:
+        """Chart the result of ONE read-only SELECT (same rules as run_query). The SQL does the
+        aggregation; x, y and the optional color (a series) name result columns, and y must be
+        numeric. chart: bar, line, area, point (scatter) or arc (pie: x = slices, y = sizes).
+        Returns a Vega-Lite spec and, when the renderer is installed, a PNG. Every number on
+        the chart comes from the query; personal-data columns can't be plotted.
+        Example: sql="SELECT customer_state, COUNT(*) AS orders FROM orders o JOIN customers c
+        USING (customer_id) GROUP BY 1 ORDER BY 2 DESC LIMIT 10", chart="bar",
+        x="customer_state", y="orders"."""
+        out = make_chart(sql=sql, chart=chart, x=x, y=y, color=color, title=title, sort=sort)
+        png = out.pop("_png", None)
+        content: list[Any] = [TextContent(type="text", text=json.dumps(out, default=str))]
+        if png:
+            content.append(Image(data=png, format="png").to_image_content())
+        return CallToolResult(content=content, structured_content=out)
 
     mcp.state = {"warehouse": wh, "budgets": budgets, "session": instance,
                  "audit": audit}  # handy for tests
